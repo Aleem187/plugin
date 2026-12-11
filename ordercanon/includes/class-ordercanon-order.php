@@ -18,6 +18,7 @@ class OrderCanon_Order {
 	const META_INIT   = '_ordercanon_initialised';
 	const META_DETAILS = '_ordercanon_details_sent';
 	const META_TRIES  = '_ordercanon_attempts';
+	const META_MSGS   = '_ordercanon_messages';
 
 	public static function init() {
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_checkout' ), 20, 3 );
@@ -202,6 +203,7 @@ class OrderCanon_Order {
 			$order->delete_meta_data( self::META_DETAILS );
 			$order->delete_meta_data( self::META_TRIES );
 			$order->delete_meta_data( self::META_WAMID );
+			$order->delete_meta_data( self::META_MSGS );
 		}
 
 		// Message 1: order details (skipped if an earlier attempt already delivered it).
@@ -215,7 +217,7 @@ class OrderCanon_Order {
 				return self::handle_send_error( $order, $res1 );
 			}
 			$order->update_meta_data( self::META_DETAILS, time() );
-			$order->add_meta_data( self::META_WAMID, $res1['id'] );
+			self::record_message( $order, $res1['id'], 'details' );
 			$order->save();
 		}
 
@@ -229,7 +231,7 @@ class OrderCanon_Order {
 		if ( is_wp_error( $res2 ) ) {
 			return self::handle_send_error( $order, $res2 );
 		}
-		$order->add_meta_data( self::META_WAMID, $res2['id'] );
+		self::record_message( $order, $res2['id'], 'confirm' );
 		$order->update_meta_data( self::META_STATUS, 'pending' );
 		$order->update_meta_data( self::META_SENT, time() );
 		$order->delete_meta_data( self::META_ANSWER );
@@ -238,18 +240,55 @@ class OrderCanon_Order {
 		return true;
 	}
 
+	/* ------------------------------------------------- Message ID / delivery tracking */
+
+	/** Remember an API-accepted message. HTTP 200 only means "accepted"; webhooks report real delivery. */
+	public static function record_message( $order, $wamid, $type ) {
+		$order->add_meta_data( self::META_WAMID, $wamid ); // Searchable index for status webhooks.
+		$msgs          = (array) $order->get_meta( self::META_MSGS, true );
+		$msgs[ $wamid ] = array( 'type' => $type, 'status' => 'accepted', 'time' => time() );
+		$order->update_meta_data( self::META_MSGS, $msgs );
+		$order->save();
+	}
+
+	public static function delivery_rank( $status ) {
+		$ranks = array( 'accepted' => 0, 'sent' => 1, 'delivered' => 2, 'read' => 3, 'failed' => 9 );
+		return isset( $ranks[ $status ] ) ? $ranks[ $status ] : -1;
+	}
+
+	/** Apply a webhook delivery status without ever moving a message backwards. */
+	public static function update_delivery( $order, $wamid, $status, $error = '' ) {
+		$msgs = (array) $order->get_meta( self::META_MSGS, true );
+		if ( ! isset( $msgs[ $wamid ] ) || self::delivery_rank( $status ) < 0 ) {
+			return;
+		}
+		if ( self::delivery_rank( $status ) <= self::delivery_rank( $msgs[ $wamid ]['status'] ) ) {
+			return;
+		}
+		$msgs[ $wamid ]['status'] = $status;
+		$msgs[ $wamid ]['time']   = time();
+		if ( $error ) {
+			$msgs[ $wamid ]['error'] = $error;
+		}
+		$order->update_meta_data( self::META_MSGS, $msgs );
+		$order->save();
+	}
+
 	/** Recipient problems => Couldn't Reach; setup/transient problems are retried a few times, then noted. */
 	protected static function handle_send_error( $order, $err ) {
 		if ( OrderCanon_API::is_recipient_error( $err ) ) {
 			self::mark_unreachable( $order, $err->get_error_message() );
 			return $err;
 		}
-		$tries = (int) $order->get_meta( self::META_TRIES, true ) + 1;
+		$limited = OrderCanon_API::is_rate_limited( $err );
+		$tries   = (int) $order->get_meta( self::META_TRIES, true ) + 1;
 		$order->update_meta_data( self::META_TRIES, $tries );
-		if ( $tries < 3 && function_exists( 'as_schedule_single_action' ) ) {
-			as_schedule_single_action( time() + 300 * $tries, self::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
-			/* translators: 1: error, 2: attempt number */
-			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %1$s. Retry %2$d scheduled.', 'ordercanon' ), $err->get_error_message(), $tries ) );
+		$max     = $limited ? 5 : 3;
+		$delay   = $limited ? max( 60, OrderCanon_API::retry_after( $err ) ) : 300 * $tries;
+		if ( $tries < $max && function_exists( 'as_schedule_single_action' ) ) {
+			as_schedule_single_action( time() + $delay, self::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
+			/* translators: 1: error, 2: attempt number, 3: seconds */
+			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %1$s. Retry %2$d scheduled in %3$ds.', 'ordercanon' ), $err->get_error_message(), $tries, $delay ) );
 		} else {
 			/* translators: %s: error message */
 			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %s. Use Resend once fixed.', 'ordercanon' ), $err->get_error_message() ) );
@@ -287,6 +326,7 @@ class OrderCanon_Order {
 			$order->delete_meta_data( self::META_INIT );
 			$order->delete_meta_data( self::META_DETAILS );
 			$order->delete_meta_data( self::META_TRIES );
+			$order->delete_meta_data( self::META_MSGS );
 			$order->delete_meta_data( self::META_SENT );
 			$order->delete_meta_data( self::META_WAMID );
 			$order->delete_meta_data( self::META_ANSWER );

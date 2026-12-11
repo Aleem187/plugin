@@ -116,22 +116,34 @@ class OrderCanon_Webhook {
 		self::reply( $order, $from, 'confirmed' === $status ? 'reply_confirmed' : 'reply_declined' );
 	}
 
+	/** Delivery receipts: sent / delivered / read / failed for message IDs we recorded. */
 	protected static function handle_delivery_status( $st ) {
-		if ( empty( $st['id'] ) || empty( $st['status'] ) || 'failed' !== $st['status'] ) {
+		if ( empty( $st['id'] ) || empty( $st['status'] ) ) {
 			return;
 		}
+		$wamid  = sanitize_text_field( $st['id'] );
+		$status = sanitize_key( $st['status'] );
 		$orders = wc_get_orders(
 			array(
 				'limit'      => 1,
 				'meta_key'   => OrderCanon_Order::META_WAMID, // phpcs:ignore WordPress.DB.SlowDBQuery
-				'meta_value' => sanitize_text_field( $st['id'] ), // phpcs:ignore WordPress.DB.SlowDBQuery
+				'meta_value' => $wamid, // phpcs:ignore WordPress.DB.SlowDBQuery
 			)
 		);
-		if ( empty( $orders ) || 'pending' !== OrderCanon_Order::get_status( $orders[0] ) ) {
+		if ( empty( $orders ) || ! $orders[0] instanceof WC_Order ) {
 			return;
 		}
-		$err = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
-		OrderCanon_Order::mark_unreachable( $orders[0], $err );
+		$order = $orders[0];
+		$err   = '';
+		if ( 'failed' === $status ) {
+			$err = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
+		}
+		OrderCanon_Order::update_delivery( $order, $wamid, $status, $err );
+
+		// A failed delivery means the customer never saw the request: flag for manual handling.
+		if ( 'failed' === $status && 'pending' === OrderCanon_Order::get_status( $order ) ) {
+			OrderCanon_Order::mark_unreachable( $order, $err );
+		}
 	}
 
 	protected static function reply( $order, $to, $key ) {

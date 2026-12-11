@@ -14,6 +14,7 @@ class OrderCanon_Settings {
 	public static function init() {
 		add_action( 'admin_menu', array( __CLASS__, 'menu' ) );
 		add_action( 'admin_init', array( __CLASS__, 'register' ) );
+		add_action( 'admin_post_ordercanon_test_connection', array( __CLASS__, 'handle_test' ) );
 		add_filter( 'plugin_action_links_' . plugin_basename( ORDERCANON_FILE ), array( __CLASS__, 'action_links' ) );
 	}
 
@@ -21,6 +22,7 @@ class OrderCanon_Settings {
 		return array(
 			'enabled'            => 'no',
 			'phone_number_id'    => '',
+			'waba_id'            => '',
 			'access_token'       => '',
 			'app_secret'         => '',
 			'verify_token'       => '',
@@ -55,9 +57,54 @@ class OrderCanon_Settings {
 		return wp_parse_args( is_array( $opts ) ? $opts : array(), self::defaults() );
 	}
 
+	const SECRETS = array( 'access_token' => 'ORDERCANON_ACCESS_TOKEN', 'app_secret' => 'ORDERCANON_APP_SECRET' );
+
 	public static function get( $key ) {
+		if ( isset( self::SECRETS[ $key ] ) ) {
+			// A wp-config.php constant wins, keeping the secret out of the database entirely.
+			if ( defined( self::SECRETS[ $key ] ) && constant( self::SECRETS[ $key ] ) ) {
+				return (string) constant( self::SECRETS[ $key ] );
+			}
+			$all = self::all();
+			return self::decrypt( isset( $all[ $key ] ) ? $all[ $key ] : '' );
+		}
 		$all = self::all();
 		return isset( $all[ $key ] ) ? $all[ $key ] : null;
+	}
+
+	/** True when a secret is available (constant or stored); never reveals the value. */
+	public static function has_secret( $key ) {
+		return '' !== (string) self::get( $key );
+	}
+
+	/* -- Encryption at rest (libsodium secretbox, key derived from the site's secret salts) -- */
+
+	protected static function key() {
+		return hash( 'sha256', wp_salt( 'auth' ) . wp_salt( 'secure_auth' ) . 'ordercanon', true );
+	}
+
+	public static function encrypt( $plain ) {
+		if ( '' === $plain || 0 === strpos( $plain, 'enc1:' ) ) {
+			return $plain;
+		}
+		if ( ! function_exists( 'sodium_crypto_secretbox' ) ) {
+			return $plain; // Extremely rare; WordPress bundles a sodium polyfill.
+		}
+		$nonce = random_bytes( SODIUM_CRYPTO_SECRETBOX_NONCEBYTES );
+		return 'enc1:' . base64_encode( $nonce . sodium_crypto_secretbox( $plain, $nonce, self::key() ) );
+	}
+
+	public static function decrypt( $stored ) {
+		$stored = (string) $stored;
+		if ( 0 !== strpos( $stored, 'enc1:' ) ) {
+			return $stored;
+		}
+		$raw = base64_decode( substr( $stored, 5 ), true );
+		if ( false === $raw || ! function_exists( 'sodium_crypto_secretbox_open' ) || strlen( $raw ) <= SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ) {
+			return '';
+		}
+		$plain = sodium_crypto_secretbox_open( substr( $raw, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), substr( $raw, 0, SODIUM_CRYPTO_SECRETBOX_NONCEBYTES ), self::key() );
+		return false === $plain ? '' : $plain;
 	}
 
 	public static function is_enabled() {
@@ -115,6 +162,7 @@ class OrderCanon_Settings {
 		}
 		$out['debug']             = ( isset( $input['debug'] ) && 'yes' === $input['debug'] ) ? 'yes' : 'no';
 		$out['phone_number_id']   = preg_replace( '/\D/', '', isset( $input['phone_number_id'] ) ? $input['phone_number_id'] : '' );
+		$out['waba_id']           = preg_replace( '/\D/', '', isset( $input['waba_id'] ) ? $input['waba_id'] : '' );
 		$out['api_version']       = preg_match( '/^v\d+\.\d+$/', isset( $input['api_version'] ) ? trim( $input['api_version'] ) : '' ) ? trim( $input['api_version'] ) : 'v21.0';
 		foreach ( array( 'details_template', 'confirm_template' ) as $tk ) {
 			$out[ $tk ] = preg_replace( '/[^a-z0-9_]/', '', strtolower( isset( $input[ $tk ] ) ? $input[ $tk ] : '' ) );
@@ -126,7 +174,7 @@ class OrderCanon_Settings {
 		foreach ( array( 'access_token', 'app_secret' ) as $secret ) {
 			$val = isset( $input[ $secret ] ) ? trim( $input[ $secret ] ) : '';
 			if ( '' !== $val ) {
-				$out[ $secret ] = sanitize_text_field( $val );
+				$out[ $secret ] = self::encrypt( sanitize_text_field( $val ) );
 			}
 		}
 		$verify = isset( $input['verify_token'] ) ? sanitize_text_field( trim( $input['verify_token'] ) ) : '';
@@ -143,6 +191,16 @@ class OrderCanon_Settings {
 			$out[ $k ] = isset( $input[ $k ] ) ? sanitize_textarea_field( $input[ $k ] ) : $old[ $k ];
 		}
 		return $out;
+	}
+
+	public static function handle_test() {
+		check_admin_referer( 'ordercanon_test_connection' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do that.', 'ordercanon' ), '', array( 'response' => 403 ) );
+		}
+		set_transient( 'ordercanon_test_' . get_current_user_id(), OrderCanon_API::test_connection(), 120 );
+		wp_safe_redirect( admin_url( 'admin.php?page=ordercanon' ) );
+		exit;
 	}
 
 	public static function render() {
@@ -195,12 +253,18 @@ class OrderCanon_Settings {
 						<td><input id="oc_pid" type="text" class="regular-text" name="<?php echo esc_attr( $name ); ?>[phone_number_id]" value="<?php echo esc_attr( $o['phone_number_id'] ); ?>" autocomplete="off"></td>
 					</tr>
 					<tr>
+						<th scope="row"><label for="oc_waba"><?php esc_html_e( 'WhatsApp Business Account ID', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_waba" type="text" class="regular-text" name="<?php echo esc_attr( $name ); ?>[waba_id]" value="<?php echo esc_attr( $o['waba_id'] ); ?>" autocomplete="off">
+						<p class="description"><?php esc_html_e( 'Optional. Lets the connection test confirm your templates are approved.', 'ordercanon' ); ?></p></td>
+					</tr>
+					<tr>
 						<th scope="row"><label for="oc_token"><?php esc_html_e( 'Permanent access token', 'ordercanon' ); ?></label></th>
-						<td><input id="oc_token" type="password" class="regular-text" name="<?php echo esc_attr( $name ); ?>[access_token]" value="" autocomplete="new-password" placeholder="<?php echo $o['access_token'] ? esc_attr__( '•••••• saved – leave blank to keep', 'ordercanon' ) : ''; ?>"></td>
+						<td><input id="oc_token" type="password" class="regular-text" name="<?php echo esc_attr( $name ); ?>[access_token]" value="" autocomplete="new-password" placeholder="<?php echo self::has_secret( 'access_token' ) ? esc_attr__( '•••••• saved – leave blank to keep', 'ordercanon' ) : ''; ?>" <?php disabled( defined( 'ORDERCANON_ACCESS_TOKEN' ) ); ?>>
+						<?php if ( defined( 'ORDERCANON_ACCESS_TOKEN' ) ) : ?><p class="description"><?php esc_html_e( 'Defined in wp-config.php (ORDERCANON_ACCESS_TOKEN).', 'ordercanon' ); ?></p><?php else : ?><p class="description"><?php esc_html_e( 'Stored encrypted. Optionally define ORDERCANON_ACCESS_TOKEN in wp-config.php to keep it out of the database.', 'ordercanon' ); ?></p><?php endif; ?></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="oc_secret"><?php esc_html_e( 'App secret', 'ordercanon' ); ?></label></th>
-						<td><input id="oc_secret" type="password" class="regular-text" name="<?php echo esc_attr( $name ); ?>[app_secret]" value="" autocomplete="new-password" placeholder="<?php echo $o['app_secret'] ? esc_attr__( '•••••• saved – leave blank to keep', 'ordercanon' ) : ''; ?>">
+						<td><input id="oc_secret" type="password" class="regular-text" name="<?php echo esc_attr( $name ); ?>[app_secret]" value="" autocomplete="new-password" placeholder="<?php echo self::has_secret( 'app_secret' ) ? esc_attr__( '•••••• saved – leave blank to keep', 'ordercanon' ) : ''; ?>" <?php disabled( defined( 'ORDERCANON_APP_SECRET' ) ); ?>>
 						<p class="description"><?php esc_html_e( 'Required. Used to verify that webhook calls really come from Meta (X-Hub-Signature-256). Webhook replies are rejected without it.', 'ordercanon' ); ?></p></td>
 					</tr>
 					<tr>
@@ -302,6 +366,25 @@ Note: WhatsApp variables cannot contain line breaks, so item lines and totals ar
 				</table>
 				<?php submit_button(); ?>
 			</form>
+
+			<h2><?php esc_html_e( 'Connection test', 'ordercanon' ); ?></h2>
+			<p><?php esc_html_e( 'Checks the saved credentials, phone number, template approval and webhook prerequisites. Save your settings first.', 'ordercanon' ); ?></p>
+			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
+				<input type="hidden" name="action" value="ordercanon_test_connection">
+				<?php wp_nonce_field( 'ordercanon_test_connection' ); ?>
+				<?php submit_button( __( 'Test connection', 'ordercanon' ), 'secondary', 'submit', false ); ?>
+			</form>
+			<?php
+			$result = get_transient( 'ordercanon_test_' . get_current_user_id() );
+			if ( $result ) {
+				delete_transient( 'ordercanon_test_' . get_current_user_id() );
+				echo '<ul class="ordercanon-test">';
+				foreach ( $result as $line ) {
+					echo '<li class="' . ( $line['ok'] ? 'ordercanon-ok' : 'ordercanon-fail' ) . '">' . ( $line['ok'] ? '✔ ' : '✖ ' ) . esc_html( $line['text'] ) . '</li>';
+				}
+				echo '</ul>';
+			}
+			?>
 		</div>
 		<?php
 	}

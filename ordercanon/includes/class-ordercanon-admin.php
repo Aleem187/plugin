@@ -304,6 +304,14 @@ class OrderCanon_Admin {
 			/* translators: %s: date */
 			echo '<p class="description">' . esc_html( sprintf( __( 'Answered: %s', 'ordercanon' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $ans ) ) ) . '</p>';
 		}
+		$msgs = (array) $order->get_meta( OrderCanon_Order::META_MSGS, true );
+		foreach ( $msgs as $m ) {
+			if ( ! is_array( $m ) || empty( $m['type'] ) ) {
+				continue;
+			}
+			$line = ( 'confirm' === $m['type'] ? __( 'Confirmation request', 'ordercanon' ) : __( 'Order details', 'ordercanon' ) ) . ': ' . $m['status'];
+			echo '<p class="description">' . esc_html( $line . ( ! empty( $m['error'] ) ? ' – ' . $m['error'] : '' ) ) . '</p>';
+		}
 		if ( current_user_can( self::CAP ) ) {
 			$id = $order->get_id();
 			echo '<p class="ordercanon-actions">';

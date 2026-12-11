@@ -19,6 +19,13 @@ OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmat
 * If the customer can't be reached on WhatsApp the order is marked "Couldn't Reach on WhatsApp" for manual handling in the dashboard. No email or admin WhatsApp alerts.
 * Orders list: colour badges, confirmation-state filter, bulk and per-order actions, order meta box. Works with HPOS and legacy storage.
 
+== Security & API ==
+
+* Official Meta WhatsApp Business Cloud API only, via the WordPress HTTP API. All traffic goes through one service class with timeouts, rate-limit back-off (Retry-After) and error logging (WooCommerce → Status → Logs, source "ordercanon").
+* The access token and app secret are stored encrypted, can be defined as `ORDERCANON_ACCESS_TOKEN` / `ORDERCANON_APP_SECRET` in wp-config.php instead, are never printed back, and are redacted from logs.
+* An API "200" only means a message was accepted. Message IDs are stored per order and updated from sent / delivered / read / failed webhooks (visible in the order's WhatsApp box).
+* Settings page includes a Test connection button (credentials, number, template approval, app secret).
+
 == Setup ==
 
 1. In Meta Business Manager create two approved UTILITY templates: (a) order details with the default variables {{1}} name, {{2}} store, {{3}} order number, {{4}} items with line prices, {{5}} subtotal/discount/delivery/total, {{6}} delivery address (the variable list is configurable); (b) confirmation with variable {{1}} order number and two Quick Reply buttons, button 1 "YES – Confirm Order", button 2 "NO – Cancel Order". Customer replies are answered inside WhatsApp's 24-hour window opened by their tap.

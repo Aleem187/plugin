@@ -8,3 +8,4 @@
 .ordercanon-actions{margin-top:6px;font-size:12px}
 th.column-ordercanon,td.column-ordercanon{width:180px}
 .ordercanon-pre{background:#fff;border:1px solid #ccd0d4;padding:10px;max-width:760px;white-space:pre-wrap}
+.ordercanon-test{list-style:none;margin:10px 0;padding:0}.ordercanon-test li{padding:4px 0}.ordercanon-ok{color:#2c7a1f}.ordercanon-fail{color:#b32d2e}

@@ -1,0 +1,27 @@
+/* OrderCanon – status badges mirror WooCommerce's .order-status pills */
+.ordercanon-badge{display:inline-flex;align-items:center;line-height:2.5em;height:2.5em;max-width:100%;padding:0 1em;margin:0;border-radius:4px;border-bottom:1px solid rgba(0,0,0,.05);background:#e5e5e5;color:#454545;font-size:inherit;white-space:nowrap;box-sizing:border-box}
+.ordercanon-badge.ordercanon-confirmed{background:#c6e1c6;color:#2c4700}
+.ordercanon-badge.ordercanon-pending{background:#f8dda7;color:#94660c}
+.ordercanon-badge.ordercanon-declined{background:#eba3a3;color:#761919}
+.ordercanon-badge.ordercanon-unreachable{background:#e5e5e5;color:#777}
+.ordercanon-badge.ordercanon-none{background:transparent;border:1px dashed #c3c4c7;color:#787c82}
+.ordercanon-actions{margin-top:6px;font-size:12px}
+.ordercanon-note{margin-top:4px;font-size:11px;color:#94660c}
+.ordercanon-buttons .button{margin-right:4px}
+th.column-ordercanon,td.column-ordercanon{width:180px}
+
+/* Dashboard */
+.ordercanon-version{font-size:12px;color:#787c82;font-weight:400}
+.ordercanon-counters{display:flex;flex-wrap:wrap;gap:12px;margin:16px 0}
+.ordercanon-counter{display:flex;flex-direction:column;gap:8px;min-width:170px;padding:12px 16px;background:#fff;border:1px solid #c3c4c7;border-left-width:4px;border-radius:2px;text-decoration:none;color:#1d2327}
+.ordercanon-counter:hover,.ordercanon-counter:focus{border-color:#2271b1;box-shadow:0 0 0 1px #2271b1}
+.ordercanon-counter-confirmed{border-left-color:#7ad03a}.ordercanon-counter-pending{border-left-color:#ffba00}.ordercanon-counter-declined{border-left-color:#dc3232}.ordercanon-counter-unreachable{border-left-color:#8c8f94}
+.ordercanon-counter-number{font-size:28px;line-height:1.1;font-weight:600}
+.ordercanon-card{background:#fff;border:1px solid #c3c4c7;padding:4px 16px 12px;margin:16px 0;max-width:900px}
+.ordercanon-card h2{font-size:15px}
+.ordercanon-checklist{margin:0}
+.ordercanon-inline{display:inline-block;margin:0 14px 4px 0}
+.ordercanon-table{max-width:900px}
+.ordercanon-test{list-style:none;margin:10px 0;padding:0}
+.ordercanon-test li{padding:3px 0}
+.ordercanon-ok{color:#2c7a1f}.ordercanon-fail{color:#b32d2e}.ordercanon-neutral{color:#787c82}

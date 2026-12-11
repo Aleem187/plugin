@@ -34,16 +34,6 @@ function ordercanon_get_author_uri() {
 	return esc_url_raw( (string) apply_filters( 'ordercanon_author_uri', '' ) );
 }
 
-// Declare compatibility with WooCommerce High-Performance Order Storage.
-add_action(
-	'before_woocommerce_init',
-	static function () {
-		if ( class_exists( \Automattic\WooCommerce\Utilities\FeaturesUtil::class ) ) {
-			\Automattic\WooCommerce\Utilities\FeaturesUtil::declare_compatibility( 'custom_order_tables', ORDERCANON_FILE, true );
-		}
-	}
-);
-
 register_activation_hook(
 	__FILE__,
 	static function () {
@@ -52,31 +42,5 @@ register_activation_hook(
 	}
 );
 
-add_action(
-	'plugins_loaded',
-	static function () {
-		if ( ! class_exists( 'WooCommerce' ) ) {
-			add_action(
-				'admin_notices',
-				static function () {
-					if ( current_user_can( 'activate_plugins' ) ) {
-						echo '<div class="notice notice-error"><p>' . esc_html__( 'OrderCanon requires WooCommerce to be installed and active.', 'ordercanon' ) . '</p></div>';
-					}
-				}
-			);
-			return;
-		}
-
-		require_once ORDERCANON_PATH . 'includes/class-ordercanon-settings.php';
-		require_once ORDERCANON_PATH . 'includes/class-ordercanon-api.php';
-		require_once ORDERCANON_PATH . 'includes/class-ordercanon-order.php';
-		require_once ORDERCANON_PATH . 'includes/class-ordercanon-webhook.php';
-		require_once ORDERCANON_PATH . 'includes/class-ordercanon-admin.php';
-
-		OrderCanon_Settings::init();
-		OrderCanon_Order::init();
-		OrderCanon_Webhook::init();
-		OrderCanon_Admin::init();
-	},
-	20
-);
+require_once ORDERCANON_PATH . 'includes/class-ordercanon-plugin.php';
+OrderCanon_Plugin::boot();

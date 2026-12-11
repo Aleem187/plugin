@@ -69,7 +69,9 @@ class OrderCanon_API {
 		}
 
 		if ( is_wp_error( $res ) ) {
-			self::log( sprintf( '%s %s – transport error: %s', $method, $path, $res->get_error_message() ), 'error' );
+			OrderCanon_Logger::log( sprintf( '%s %s – transport error: %s', $method, $path, $res->get_error_message() ), 'error' );
+			OrderCanon_Logger::error( 'network', $res->get_error_message() );
+			OrderCanon_Logger::set_api_status( false, $res->get_error_message() );
 			return new WP_Error(
 				'ordercanon_http',
 				/* translators: %s: transport error */
@@ -81,9 +83,10 @@ class OrderCanon_API {
 		$http = (int) wp_remote_retrieve_response_code( $res );
 		$data = json_decode( wp_remote_retrieve_body( $res ), true );
 		$data = is_array( $data ) ? $data : array();
-		self::log( sprintf( '%s %s → HTTP %d %s', $method, $path, $http, wp_json_encode( $data ) ) );
+		OrderCanon_Logger::log( sprintf( '%s %s → HTTP %d %s', $method, $path, $http, wp_json_encode( $data ) ) );
 
 		if ( $http >= 200 && $http < 300 && empty( $data['error'] ) ) {
+			OrderCanon_Logger::set_api_status( true );
 			return $data;
 		}
 
@@ -99,13 +102,19 @@ class OrderCanon_API {
 			$retry               = (int) wp_remote_retrieve_header( $res, 'retry-after' );
 			$info['retry_after'] = $retry > 0 ? min( $retry, HOUR_IN_SECONDS ) : 60;
 			$info['transient']   = true;
-			self::log( sprintf( 'Rate limited (code %d). Retry after %ds.', $err_code, $info['retry_after'] ), 'warning' );
+			OrderCanon_Logger::log( sprintf( 'Rate limited (code %d). Retry after %ds.', $err_code, $info['retry_after'] ), 'warning' );
+			OrderCanon_Logger::error( 'rate_limit', $msg );
+			OrderCanon_Logger::set_api_status( false, $msg );
 			return new WP_Error( 'ordercanon_rate_limited', $msg, $info );
 		}
 		if ( $http >= 500 ) {
 			$info['transient'] = true;
 		}
-		self::log( sprintf( '%s %s failed: HTTP %d, code %d – %s', $method, $path, $http, $err_code, $msg ), 'error' );
+		OrderCanon_Logger::log( sprintf( '%s %s failed: HTTP %d, code %d – %s', $method, $path, $http, $err_code, $msg ), 'error' );
+		$category = self::classify_code( $err_code, $http, ! empty( $info['transient'] ), $info['subcode'] );
+		OrderCanon_Logger::error( $category, $msg );
+		// Recipient / template / parameter errors prove the API itself is reachable and authorised.
+		OrderCanon_Logger::set_api_status( ! in_array( $category, array( 'network', 'auth', 'credentials' ), true ), $msg );
 		return new WP_Error( 'ordercanon_api', $msg, $info );
 	}
 
@@ -332,18 +341,5 @@ class OrderCanon_API {
 				: __( 'App secret missing: incoming webhooks will be rejected.', 'ordercanon' ),
 		);
 		return $lines;
-	}
-
-	/* ---------------------------------------------------------------- Logging */
-
-	/** Logs never include credentials: the Authorization header is never part of any logged value. */
-	public static function log( $message, $level = 'info' ) {
-		if ( ! in_array( $level, array( 'error', 'warning' ), true ) && 'yes' !== OrderCanon_Settings::get( 'debug' ) ) {
-			return;
-		}
-		$message = str_replace( array_filter( array( OrderCanon_Settings::get( 'access_token' ), OrderCanon_Settings::get( 'app_secret' ) ) ), '[redacted]', $message );
-		if ( function_exists( 'wc_get_logger' ) ) {
-			wc_get_logger()->log( $level, $message, array( 'source' => 'ordercanon' ) );
-		}
 	}
 }

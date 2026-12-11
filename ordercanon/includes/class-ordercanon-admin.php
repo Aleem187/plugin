@@ -88,18 +88,24 @@ class OrderCanon_Admin {
 		if ( ! current_user_can( self::CAP ) ) {
 			return;
 		}
+		if ( 'pending' === $status && $order->get_meta( OrderCanon_Order::META_TIMEOUT, true ) ) {
+			echo '<div class="ordercanon-note">' . esc_html__( 'No response yet', 'ordercanon' ) . '</div>';
+		}
+		$id    = $order->get_id();
 		$links = array();
-		if ( 'confirmed' !== $status ) {
-			$links[] = self::action_link( $order->get_id(), 'confirm', __( 'Confirm', 'ordercanon' ) );
+		if ( 'unreachable' === $status ) { // Manual decision is only offered for orders we couldn't reach.
+			$links[] = self::action_link( $id, 'confirm', __( 'Confirm Order', 'ordercanon' ) );
+			$links[] = self::action_link( $id, 'decline', __( 'Decline Order', 'ordercanon' ) );
 		}
-		if ( 'declined' !== $status ) {
-			$links[] = self::action_link( $order->get_id(), 'decline', __( 'Decline', 'ordercanon' ) );
+		if ( in_array( $status, array( '', 'pending', 'unreachable' ), true ) ) {
+			$links[] = self::action_link( $id, 'send', $status ? __( 'Resend', 'ordercanon' ) : __( 'Send', 'ordercanon' ) );
 		}
-		$links[] = self::action_link( $order->get_id(), 'send', $status ? __( 'Resend', 'ordercanon' ) : __( 'Send', 'ordercanon' ) );
-		echo '<div class="ordercanon-actions">' . implode( ' | ', $links ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput -- links escaped.
+		if ( $links ) {
+			echo '<div class="ordercanon-actions">' . implode( ' | ', $links ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput -- links escaped.
+		}
 	}
 
-	public static function action_link( $order_id, $do, $label ) {
+	public static function action_link( $order_id, $do, $label, $class = '' ) {
 		$url = wp_nonce_url(
 			add_query_arg(
 				array(
@@ -111,7 +117,12 @@ class OrderCanon_Admin {
 			),
 			'ordercanon_' . $do . '_' . $order_id
 		);
-		return '<a href="' . esc_url( $url ) . '">' . esc_html( $label ) . '</a>';
+		$confirm = '';
+		if ( in_array( $do, array( 'confirm', 'decline' ), true ) ) {
+			$msg     = 'confirm' === $do ? __( 'Confirm this order?', 'ordercanon' ) : __( 'Decline and cancel this order?', 'ordercanon' );
+			$confirm = ' onclick="return confirm(\'' . esc_js( $msg ) . '\');"';
+		}
+		return '<a' . ( $class ? ' class="' . esc_attr( $class ) . '"' : '' ) . ' href="' . esc_url( $url ) . '"' . $confirm . '>' . esc_html( $label ) . '</a>';
 	}
 
 	/* ----------------------------------------------------------------- Filter */
@@ -119,6 +130,7 @@ class OrderCanon_Admin {
 	protected static function dropdown() {
 		$current = isset( $_GET['oc_status'] ) ? sanitize_key( wp_unslash( $_GET['oc_status'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
 		echo '<select name="oc_status"><option value="">' . esc_html__( 'All confirmation states', 'ordercanon' ) . '</option>';
+		echo '<option value="overdue"' . selected( $current, 'overdue', false ) . '>' . esc_html__( 'Order Pending – no response', 'ordercanon' ) . '</option>';
 		echo '<option value="none"' . selected( $current, 'none', false ) . '>' . esc_html__( 'No request sent', 'ordercanon' ) . '</option>';
 		foreach ( OrderCanon_Order::statuses() as $slug => $label ) {
 			echo '<option value="' . esc_attr( $slug ) . '"' . selected( $current, $slug, false ) . '>' . esc_html( $label ) . '</option>';
@@ -139,6 +151,13 @@ class OrderCanon_Admin {
 	protected static function meta_query_for( $value ) {
 		if ( 'none' === $value ) {
 			return array( 'key' => OrderCanon_Order::META_STATUS, 'compare' => 'NOT EXISTS' );
+		}
+		if ( 'overdue' === $value ) {
+			return array(
+				'relation' => 'AND',
+				array( 'key' => OrderCanon_Order::META_STATUS, 'value' => 'pending' ),
+				array( 'key' => OrderCanon_Order::META_TIMEOUT, 'compare' => 'EXISTS' ),
+			);
 		}
 		if ( isset( OrderCanon_Order::statuses()[ $value ] ) ) {
 			return array( 'key' => OrderCanon_Order::META_STATUS, 'value' => $value );
@@ -174,8 +193,6 @@ class OrderCanon_Admin {
 
 	public static function bulk_actions( $actions ) {
 		$actions['ordercanon_send']    = __( 'WhatsApp: (re)send confirmation request', 'ordercanon' );
-		$actions['ordercanon_confirm'] = __( 'WhatsApp: mark as confirmed', 'ordercanon' );
-		$actions['ordercanon_decline']  = __( 'WhatsApp: mark as declined', 'ordercanon' );
 		return $actions;
 	}
 
@@ -186,7 +203,10 @@ class OrderCanon_Admin {
 		if ( ! current_user_can( self::CAP ) ) {
 			return $redirect;
 		}
-		$do   = substr( $action, strlen( 'ordercanon_' ) );
+		$do   = 'send' === substr( $action, strlen( 'ordercanon_' ) ) ? 'send' : '';
+		if ( ! $do ) {
+			return $redirect;
+		}
 		$ok   = 0;
 		$fail = 0;
 		foreach ( (array) $ids as $id ) {
@@ -210,34 +230,46 @@ class OrderCanon_Admin {
 
 	/* ---------------------------------------------------------- Single actions */
 
-	/** Shared executor. Returns true or WP_Error/false. */
+	/**
+	 * Shared executor. Validates the order and its current confirmation state server-side, so a
+	 * crafted request cannot confirm/decline an order that is not "Couldn't Reach on WhatsApp".
+	 *
+	 * @return true|WP_Error
+	 */
 	protected static function apply( $order_id, $do ) {
-		$order = wc_get_order( $order_id );
-		if ( ! $order || ! $order instanceof WC_Order ) {
-			return false;
+		$order = $order_id ? wc_get_order( $order_id ) : false;
+		if ( ! $order instanceof WC_Order ) {
+			return new WP_Error( 'ordercanon_order', __( 'Order not found.', 'ordercanon' ) );
 		}
-		$user = wp_get_current_user();
-		/* translators: %s: user login */
-		$src = sprintf( __( 'admin: %s', 'ordercanon' ), $user->user_login );
+		$state = OrderCanon_Order::get_status( $order );
 
 		switch ( $do ) {
 			case 'send':
+				if ( ! in_array( $state, array( '', 'pending', 'unreachable' ), true ) ) {
+					return new WP_Error( 'ordercanon_final', __( 'This order already has a final decision.', 'ordercanon' ) );
+				}
 				return OrderCanon_Order::send_request( $order_id, true );
 			case 'confirm':
-				return OrderCanon_Order::set_status( $order, 'confirmed', $src );
 			case 'decline':
-				return OrderCanon_Order::set_status( $order, 'declined', $src );
-			case 'reset':
-				return OrderCanon_Order::set_status( $order, '', $src );
+				if ( 'unreachable' !== $state ) {
+					return new WP_Error( 'ordercanon_state', __( 'Manual confirm/decline is only available for orders marked "Couldn\'t Reach on WhatsApp".', 'ordercanon' ) );
+				}
+				return OrderCanon_Order::decide(
+					$order_id,
+					'confirm' === $do ? 'confirmed' : 'declined',
+					'admin',
+					array( 'unreachable' ),
+					wp_get_current_user()->user_login
+				);
 		}
-		return false;
+		return new WP_Error( 'ordercanon_action', __( 'Invalid action.', 'ordercanon' ) );
 	}
 
 	public static function handle_single() {
 		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0;
 		$do       = isset( $_GET['do'] ) ? sanitize_key( wp_unslash( $_GET['do'] ) ) : '';
 
-		if ( ! in_array( $do, array( 'send', 'confirm', 'decline', 'reset' ), true ) ) {
+		if ( ! in_array( $do, array( 'send', 'confirm', 'decline' ), true ) ) {
 			wp_die( esc_html__( 'Invalid action.', 'ordercanon' ), '', array( 'response' => 400 ) );
 		}
 		check_admin_referer( 'ordercanon_' . $do . '_' . $order_id );
@@ -249,12 +281,9 @@ class OrderCanon_Admin {
 		if ( is_wp_error( $r ) ) {
 			$msg  = $r->get_error_message();
 			$type = 'error';
-		} elseif ( $r ) {
+		} else {
 			$msg  = __( 'OrderCanon: done.', 'ordercanon' );
 			$type = 'success';
-		} else {
-			$msg  = __( 'OrderCanon: action failed.', 'ordercanon' );
-			$type = 'error';
 		}
 
 		$back = wp_get_referer();
@@ -312,16 +341,26 @@ class OrderCanon_Admin {
 			$line = ( 'confirm' === $m['type'] ? __( 'Confirmation request', 'ordercanon' ) : __( 'Order details', 'ordercanon' ) ) . ': ' . $m['status'] . ( ! empty( $m['unknown'] ) && in_array( $m['status'], array( 'accepted', 'sent' ), true ) ? ' (' . __( 'no receipt yet – outcome unknown', 'ordercanon' ) . ')' : '' );
 			echo '<p class="description">' . esc_html( $line . ( ! empty( $m['error'] ) ? ' – ' . $m['error'] : '' ) ) . '</p>';
 		}
+		$src = (string) $order->get_meta( OrderCanon_Order::META_SOURCE, true );
+		if ( $src ) {
+			$actor = (string) $order->get_meta( OrderCanon_Order::META_ACTOR, true );
+			/* translators: %s: source */
+			echo '<p class="description">' . esc_html( sprintf( __( 'Decided by: %s', 'ordercanon' ), 'admin' === $src ? 'Admin' . ( $actor ? ' (' . $actor . ')' : '' ) : 'WhatsApp' ) ) . '</p>';
+		}
+		if ( 'pending' === $status && $order->get_meta( OrderCanon_Order::META_TIMEOUT, true ) ) {
+			echo '<p class="description">' . esc_html__( 'No response within the confirmation timeout.', 'ordercanon' ) . '</p>';
+		}
 		if ( current_user_can( self::CAP ) ) {
 			$id = $order->get_id();
-			echo '<p class="ordercanon-actions">';
-			echo self::action_link( $id, 'send', $status ? __( 'Resend request', 'ordercanon' ) : __( 'Send request', 'ordercanon' ) ) . ' | '; // phpcs:ignore WordPress.Security.EscapeOutput
-			echo self::action_link( $id, 'confirm', __( 'Mark confirmed', 'ordercanon' ) ) . ' | '; // phpcs:ignore WordPress.Security.EscapeOutput
-			echo self::action_link( $id, 'decline', __( 'Mark declined', 'ordercanon' ) ); // phpcs:ignore WordPress.Security.EscapeOutput
-			if ( $status ) {
-				echo ' | ' . self::action_link( $id, 'reset', __( 'Reset', 'ordercanon' ) ); // phpcs:ignore WordPress.Security.EscapeOutput
+			echo '<p class="ordercanon-buttons">';
+			if ( 'unreachable' === $status ) {
+				echo self::action_link( $id, 'confirm', __( 'Confirm Order', 'ordercanon' ), 'button button-primary' ) . ' '; // phpcs:ignore WordPress.Security.EscapeOutput
+				echo self::action_link( $id, 'decline', __( 'Decline Order', 'ordercanon' ), 'button' ); // phpcs:ignore WordPress.Security.EscapeOutput
 			}
 			echo '</p>';
+			if ( in_array( $status, array( '', 'pending', 'unreachable' ), true ) ) {
+				echo '<p class="ordercanon-actions">' . self::action_link( $id, 'send', $status ? __( 'Resend WhatsApp request', 'ordercanon' ) : __( 'Send WhatsApp request', 'ordercanon' ) ) . '</p>'; // phpcs:ignore WordPress.Security.EscapeOutput
+			}
 		}
 	}
 }

@@ -26,6 +26,16 @@ OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmat
 * An API "200" only means a message was accepted. Message IDs are stored per order and updated from sent / delivered / read / failed webhooks (visible in the order's WhatsApp box).
 * Settings page includes a Test connection button (credentials, number, template approval, app secret).
 
+== Webhook, decisions and timeouts ==
+
+* Public REST endpoint `/wp-json/ordercanon/v1/webhook` (GET verification, POST events). POSTs need a valid X-Hub-Signature-256 (HMAC with your App secret, compared with hash_equals); payload structure is validated.
+* A YES/NO tap is accepted only if its signed payload is valid, its per-request token matches the order's current confirmation request, it has not expired (default 7 days), the sender's number matches the order, and the reply quotes this order's confirmation message. Re-sending a request invalidates older buttons.
+* Duplicate webhook deliveries are ignored (inbound message IDs are remembered; decisions run under an atomic per-order lock). Once confirmed or declined, later taps never change the decision.
+* YES: state Order Confirmed, timestamp and source (WhatsApp) saved. An On hold order moves to Processing (configurable) only if payment conditions allow: COD is released unpaid, never marked paid; prepaid orders without a recorded payment stay On hold. Orders another workflow already moved are left alone.
+* NO: state Order Declined, order set to Cancelled (WooCommerce restores stock), once.
+* "Couldn't Reach on WhatsApp" orders stay On hold and are never auto-cancelled/approved; no admin emails or WhatsApp alerts are sent by OrderCanon. On the order screen (and Orders list) administrators get Confirm Order / Decline Order, available only in that state, protected by nonce + capability + state checks, and recorded with source Admin.
+* Confirmation timeout (30 min / 1 h / 24 h / custom): unanswered orders are flagged "No response yet" (filter: "Order Pending – no response") and otherwise left Pending / On hold. Scheduled tasks use Action Scheduler (WP-Cron fallback) and are removed when an order is finalised, marked unreachable or cancelled/completed elsewhere.
+
 == Recipient availability & delivery handling ==
 
 Meta offers no reliable "does this number have WhatsApp?" lookup, so OrderCanon does not pretend to have one. It sends the first message, stores the returned message ID and reads delivery webhooks.

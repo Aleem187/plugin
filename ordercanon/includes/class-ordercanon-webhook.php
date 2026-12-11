@@ -58,62 +58,80 @@ class OrderCanon_Webhook {
 			return new WP_REST_Response( 'Invalid signature', 403 );
 		}
 
+		if ( strlen( $raw ) > 1048576 ) {
+			return new WP_REST_Response( 'Payload too large', 413 );
+		}
 		$data = json_decode( $raw, true );
-		if ( ! is_array( $data ) || empty( $data['entry'] ) ) {
-			return new WP_REST_Response( 'ok', 200 );
+		if ( ! is_array( $data ) || ( isset( $data['object'] ) && 'whatsapp_business_account' !== $data['object'] ) || empty( $data['entry'] ) || ! is_array( $data['entry'] ) ) {
+			return new WP_REST_Response( 'Invalid payload', 400 );
 		}
 		OrderCanon_API::log( 'Webhook: ' . $raw );
 
 		$pid = (string) OrderCanon_Settings::get( 'phone_number_id' );
-		foreach ( (array) $data['entry'] as $entry ) {
+		foreach ( $data['entry'] as $entry ) {
+			if ( ! is_array( $entry ) ) {
+				continue;
+			}
 			foreach ( (array) ( isset( $entry['changes'] ) ? $entry['changes'] : array() ) as $change ) {
-				$value = isset( $change['value'] ) ? $change['value'] : array();
+				$value = isset( $change['value'] ) && is_array( $change['value'] ) ? $change['value'] : array();
 				if ( isset( $value['metadata']['phone_number_id'] ) && (string) $value['metadata']['phone_number_id'] !== $pid ) {
 					continue;
 				}
 				foreach ( (array) ( isset( $value['messages'] ) ? $value['messages'] : array() ) as $msg ) {
-					self::handle_message( $msg );
+					if ( is_array( $msg ) ) {
+						self::handle_message( $msg );
+					}
 				}
 				foreach ( (array) ( isset( $value['statuses'] ) ? $value['statuses'] : array() ) as $st ) {
-					self::handle_delivery_status( $st );
+					if ( is_array( $st ) ) {
+						self::handle_delivery_status( $st );
+					}
 				}
 			}
 		}
 		return new WP_REST_Response( 'ok', 200 ); // Always 200 so Meta does not retry.
 	}
 
+	/**
+	 * Customer tapped YES / NO. Nothing is trusted from the payload alone: signature, per-request token,
+	 * expiry, sender phone and quoted message are all checked before the order is touched.
+	 */
 	protected static function handle_message( $msg ) {
 		$payload = '';
-		if ( isset( $msg['button']['payload'] ) ) {
+		if ( isset( $msg['button']['payload'] ) ) {          // Template quick-reply button.
 			$payload = $msg['button']['payload'];
-		} elseif ( isset( $msg['interactive']['button_reply']['id'] ) ) {
+		} elseif ( isset( $msg['interactive']['button_reply']['id'] ) ) { // Interactive reply button.
 			$payload = $msg['interactive']['button_reply']['id'];
 		}
 		$parsed = OrderCanon_Order::parse_payload( $payload );
 		if ( ! $parsed ) {
-			return;
+			return; // Not one of ours / forged / altered.
 		}
-		list( $action, $order_id ) = $parsed;
+		list( $action, $order_id, $token ) = $parsed;
 
 		$order = wc_get_order( $order_id );
-		if ( ! $order ) {
+		if ( ! $order instanceof WC_Order ) {
 			return;
 		}
-		$from = isset( $msg['from'] ) ? $msg['from'] : '';
-		if ( ! OrderCanon_Order::phones_match( $from, OrderCanon_Order::order_phone( $order ) ) ) {
-			OrderCanon_API::log( sprintf( 'Reply for order %d ignored: sender does not match order phone.', $order_id ), 'error' );
+		$from    = isset( $msg['from'] ) ? sanitize_text_field( $msg['from'] ) : '';
+		$context = isset( $msg['context']['id'] ) ? sanitize_text_field( $msg['context']['id'] ) : '';
+		$event   = isset( $msg['id'] ) ? sanitize_text_field( $msg['id'] ) : '';
+
+		$valid = OrderCanon_Order::validate_response( $order, $token, $context, $from );
+		if ( true !== $valid ) {
+			OrderCanon_API::log( sprintf( 'Reply for order %d rejected: %s.', $order_id, $valid ), 'warning' );
 			return;
 		}
 
-		$current = OrderCanon_Order::get_status( $order );
-		if ( 'pending' !== $current && 'unreachable' !== $current ) {
-			self::reply( $order, $from, 'reply_already' );
-			return;
+		$decision = 'confirm' === $action ? 'confirmed' : 'declined';
+		$result   = OrderCanon_Order::decide( $order_id, $decision, 'whatsapp', array( 'pending', 'unreachable' ), '', $event );
+		if ( is_wp_error( $result ) ) {
+			if ( 'ordercanon_final' === $result->get_error_code() ) {
+				self::reply( $order, $from, 'reply_already' ); // Decision already final; nothing changed.
+			}
+			return; // Duplicate webhook delivery or busy lock: stay silent.
 		}
-
-		$status = 'confirm' === $action ? 'confirmed' : 'declined';
-		OrderCanon_Order::set_status( $order, $status, __( 'customer via WhatsApp', 'ordercanon' ) );
-		self::reply( $order, $from, 'confirmed' === $status ? 'reply_confirmed' : 'reply_declined' );
+		self::reply( $order, $from, 'confirmed' === $decision ? 'reply_confirmed' : 'reply_declined' );
 	}
 
 	/** Delivery receipts: sent / delivered / read / failed for message IDs we recorded. */
@@ -140,9 +158,10 @@ class OrderCanon_Webhook {
 			$code = isset( $st['errors'][0]['code'] ) ? (int) $st['errors'][0]['code'] : 0;
 			$err  = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
 		}
-		OrderCanon_Order::update_delivery( $order, $wamid, $status, $err );
+		$changed = OrderCanon_Order::update_delivery( $order, $wamid, $status, $err );
 
-		if ( 'failed' === $status ) {
+		// Webhooks can be redelivered: only act on the first time a status is applied.
+		if ( $changed && 'failed' === $status ) {
 			self::handle_failure( $order, $wamid, $code, $err );
 		}
 	}

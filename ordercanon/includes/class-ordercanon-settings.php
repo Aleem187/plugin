@@ -35,12 +35,21 @@ class OrderCanon_Settings {
 			'details_vars'       => 'first_name,store_name,order_number,items,totals,address',
 			'confirm_vars'       => 'order_number',
 			'confirm_status'     => 'processing',
-			'decline_status'     => 'cancelled',
+			'timeout_preset'     => '1440',
+			'timeout_custom'     => 120,
+			'button_validity_days' => 7,
 			'reply_confirmed'    => 'Thank you! Your order #{order_number} is confirmed.',
 			'reply_declined'     => 'Your order #{order_number} has been declined and will not be processed.',
 			'reply_already'      => 'We have already recorded your answer for order #{order_number}.',
 			'debug'              => 'no',
 		);
+	}
+
+	/** Confirmation timeout in seconds (preset or custom minutes). */
+	public static function timeout_seconds() {
+		$o = self::all();
+		$m = 'custom' === $o['timeout_preset'] ? (int) $o['timeout_custom'] : (int) $o['timeout_preset'];
+		return max( 5, $m ) * MINUTE_IN_SECONDS;
 	}
 
 	public static function ensure_defaults() {
@@ -164,6 +173,10 @@ class OrderCanon_Settings {
 		$out['phone_number_id']   = preg_replace( '/\D/', '', isset( $input['phone_number_id'] ) ? $input['phone_number_id'] : '' );
 		$out['waba_id']           = preg_replace( '/\D/', '', isset( $input['waba_id'] ) ? $input['waba_id'] : '' );
 		$out['api_version']       = preg_match( '/^v\d+\.\d+$/', isset( $input['api_version'] ) ? trim( $input['api_version'] ) : '' ) ? trim( $input['api_version'] ) : 'v21.0';
+		$preset                   = isset( $input['timeout_preset'] ) ? (string) $input['timeout_preset'] : '1440';
+		$out['timeout_preset']    = in_array( $preset, array( '30', '60', '1440', 'custom' ), true ) ? $preset : '1440';
+		$out['timeout_custom']    = max( 5, min( 43200, absint( isset( $input['timeout_custom'] ) ? $input['timeout_custom'] : 120 ) ) );
+		$out['button_validity_days'] = max( 1, min( 30, absint( isset( $input['button_validity_days'] ) ? $input['button_validity_days'] : 7 ) ) );
 		foreach ( array( 'details_template', 'confirm_template' ) as $tk ) {
 			$out[ $tk ] = preg_replace( '/[^a-z0-9_]/', '', strtolower( isset( $input[ $tk ] ) ? $input[ $tk ] : '' ) );
 		}
@@ -182,7 +195,7 @@ class OrderCanon_Settings {
 
 		$valid                    = array_keys( wc_get_order_statuses() );
 		$valid                    = array_map( static function ( $s ) { return preg_replace( '/^wc-/', '', $s ); }, $valid );
-		foreach ( array( 'confirm_status', 'decline_status' ) as $sk ) {
+		foreach ( array( 'confirm_status' ) as $sk ) {
 			$v          = isset( $input[ $sk ] ) ? sanitize_key( $input[ $sk ] ) : '';
 			$out[ $sk ] = in_array( $v, $valid, true ) ? $v : '';
 		}
@@ -337,13 +350,23 @@ Note: WhatsApp variables cannot contain line breaks, so item lines and totals ar
 						</select></td>
 					</tr>
 					<tr>
-						<th scope="row"><label for="oc_decline_status"><?php esc_html_e( 'When customer answers NO', 'ordercanon' ); ?></label></th>
-						<td><select id="oc_decline_status" name="<?php echo esc_attr( $name ); ?>[decline_status]">
-							<option value=""><?php esc_html_e( '— Keep current order status —', 'ordercanon' ); ?></option>
-							<?php foreach ( $statuses as $slug => $label ) : $s = preg_replace( '/^wc-/', '', $slug ); ?>
-								<option value="<?php echo esc_attr( $s ); ?>" <?php selected( $o['decline_status'], $s ); ?>><?php echo esc_html( sprintf( /* translators: %s: status */ __( 'Change to %s', 'ordercanon' ), $label ) ); ?></option>
-							<?php endforeach; ?>
-						</select></td>
+						<th scope="row"><?php esc_html_e( 'When customer answers NO', 'ordercanon' ); ?></th>
+						<td><?php esc_html_e( 'The order is set to Cancelled (WooCommerce restores stock).', 'ordercanon' ); ?></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="oc_to"><?php esc_html_e( 'Confirmation timeout', 'ordercanon' ); ?></label></th>
+						<td><select id="oc_to" name="<?php echo esc_attr( $name ); ?>[timeout_preset]">
+							<option value="30" <?php selected( $o['timeout_preset'], '30' ); ?>><?php esc_html_e( '30 minutes', 'ordercanon' ); ?></option>
+							<option value="60" <?php selected( $o['timeout_preset'], '60' ); ?>><?php esc_html_e( '1 hour', 'ordercanon' ); ?></option>
+							<option value="1440" <?php selected( $o['timeout_preset'], '1440' ); ?>><?php esc_html_e( '24 hours', 'ordercanon' ); ?></option>
+							<option value="custom" <?php selected( $o['timeout_preset'], 'custom' ); ?>><?php esc_html_e( 'Custom…', 'ordercanon' ); ?></option>
+						</select>
+						<input type="number" min="5" max="43200" class="small-text" name="<?php echo esc_attr( $name ); ?>[timeout_custom]" value="<?php echo esc_attr( $o['timeout_custom'] ); ?>"> <?php esc_html_e( 'minutes (used with Custom)', 'ordercanon' ); ?>
+						<p class="description"><?php esc_html_e( 'If the customer has not answered by then, the order is flagged "no response" but stays Order Pending and On hold. It is never confirmed, cancelled or marked unreachable automatically.', 'ordercanon' ); ?></p></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="oc_bv"><?php esc_html_e( 'Button validity', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_bv" type="number" min="1" max="30" class="small-text" name="<?php echo esc_attr( $name ); ?>[button_validity_days]" value="<?php echo esc_attr( $o['button_validity_days'] ); ?>"> <?php esc_html_e( 'days. After this, YES / NO taps are ignored.', 'ordercanon' ); ?></td>
 					</tr>
 					<?php
 					$replies = array(

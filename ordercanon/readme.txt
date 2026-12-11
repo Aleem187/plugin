@@ -36,7 +36,7 @@ Meta offers no reliable "does this number have WhatsApp?" lookup, so OrderCanon 
 * No delivery receipt after 2 hours (filter `ordercanon_delivery_check_delay`) is recorded as "delivery outcome unknown", never as unreachable.
 * OrderCanon never cancels or approves an order on its own because of a send failure.
 
-Limitations: error 131026 is also returned for reasons Meta does not distinguish (for example a user on an outdated app or who has not accepted WhatsApp's terms), so it is "reasonable evidence", not proof, of no account. Ambiguous codes such as 131049 / 130472 (Meta chose not to deliver) are deliberately treated as unknown. Delivery receipts can be delayed or missing if the user disabled read receipts-related settings or the webhook is down. Template approval changes (rejected/paused) arrive on a different webhook field (message_template_status_update) that this version does not process; use the Test connection button to check template status.
+Limitations: error 131026 is also returned for reasons Meta does not distinguish (for example a user on an outdated app or who has not accepted WhatsApp's terms), so it is "reasonable evidence", not proof, of no account. Ambiguous codes such as 131049 / 130472 (Meta chose not to deliver) are deliberately treated as unknown. Delivery receipts can be delayed or missing (for example while the webhook endpoint is down), and "read" receipts depend on the customer's privacy settings. Template approval changes (rejected/paused) arrive on a different webhook field (message_template_status_update) that this version does not process; use the Test connection button to check template status.
 
 == Setup ==
 

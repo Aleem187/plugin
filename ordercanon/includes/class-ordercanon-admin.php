@@ -309,7 +309,7 @@ class OrderCanon_Admin {
 			if ( ! is_array( $m ) || empty( $m['type'] ) ) {
 				continue;
 			}
-			$line = ( 'confirm' === $m['type'] ? __( 'Confirmation request', 'ordercanon' ) : __( 'Order details', 'ordercanon' ) ) . ': ' . $m['status'];
+			$line = ( 'confirm' === $m['type'] ? __( 'Confirmation request', 'ordercanon' ) : __( 'Order details', 'ordercanon' ) ) . ': ' . $m['status'] . ( ! empty( $m['unknown'] ) && in_array( $m['status'], array( 'accepted', 'sent' ), true ) ? ' (' . __( 'no receipt yet – outcome unknown', 'ordercanon' ) . ')' : '' );
 			echo '<p class="description">' . esc_html( $line . ( ! empty( $m['error'] ) ? ' – ' . $m['error'] : '' ) ) . '</p>';
 		}
 		if ( current_user_can( self::CAP ) ) {

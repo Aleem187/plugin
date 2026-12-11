@@ -12,8 +12,16 @@ class OrderCanon_API {
 	/** Graph error codes that mean "slow down" (throttling / pair rate limit / spam rate limit). */
 	const RATE_LIMIT_CODES = array( 4, 17, 32, 613, 80007, 130429, 131048, 131056 );
 
-	/** Graph error codes meaning the recipient cannot receive the message. */
-	const RECIPIENT_CODES = array( 131026, 131021, 131030, 131047, 133010 );
+	/**
+	 * Graph error codes that can be attributed to the recipient being unreachable.
+	 * 131026 = "Message undeliverable" (number not on WhatsApp, or user cannot receive the message).
+	 * Deliberately NOT included: 131030 (number not in test allow-list), 131021 (sender = recipient),
+	 * 131047 (24h window) and 133010 (our own number unregistered) – those are setup problems – and
+	 * 131049 / 130472 (Meta chose not to deliver), which are ambiguous.
+	 */
+	const RECIPIENT_CODES = array( 131026 );
+
+	const NETWORK_CODES = array( 1, 2, 131000, 131016 );
 
 	/* ------------------------------------------------------------ Transport */
 
@@ -81,7 +89,11 @@ class OrderCanon_API {
 
 		$err_code = isset( $data['error']['code'] ) ? (int) $data['error']['code'] : 0;
 		$msg      = isset( $data['error']['message'] ) ? sanitize_text_field( $data['error']['message'] ) : sprintf( 'HTTP %d', $http );
-		$info     = array( 'code' => $err_code, 'http' => $http );
+		$info     = array(
+			'code'    => $err_code,
+			'subcode' => isset( $data['error']['error_subcode'] ) ? (int) $data['error']['error_subcode'] : 0,
+			'http'    => $http,
+		);
 
 		if ( 429 === $http || in_array( $err_code, self::RATE_LIMIT_CODES, true ) ) {
 			$retry               = (int) wp_remote_retrieve_header( $res, 'retry-after' );
@@ -174,9 +186,73 @@ class OrderCanon_API {
 		return is_array( $data ) && isset( $data[ $key ] ) ? $data[ $key ] : 0;
 	}
 
-	/** Recipient cannot receive WhatsApp messages (vs. a setup, token or throttling problem on our side). */
+	/**
+	 * Classify a failure into one category:
+	 * recipient | network | auth | credentials | rate_limit | template | other.
+	 * Only "recipient" may ever produce the "Couldn't Reach on WhatsApp" state.
+	 */
+	public static function classify( $err ) {
+		if ( ! is_wp_error( $err ) ) {
+			return 'other';
+		}
+		if ( 'ordercanon_config' === $err->get_error_code() ) {
+			return 'credentials';
+		}
+		if ( 'ordercanon_rate_limited' === $err->get_error_code() ) {
+			return 'rate_limit';
+		}
+		return self::classify_code(
+			(int) self::error_info( $err, 'code' ),
+			(int) self::error_info( $err, 'http' ),
+			(bool) self::error_info( $err, 'transient' ),
+			(int) self::error_info( $err, 'subcode' )
+		);
+	}
+
+	/** Classify from raw Graph/webhook values (webhook status errors only carry a code). */
+	public static function classify_code( $code, $http = 0, $transient = false, $subcode = 0 ) {
+		if ( 429 === $http || in_array( $code, self::RATE_LIMIT_CODES, true ) ) {
+			return 'rate_limit';
+		}
+		if ( in_array( $code, self::RECIPIENT_CODES, true ) ) {
+			return 'recipient';
+		}
+		if ( in_array( $http, array( 401, 403 ), true ) || in_array( $code, array( 190, 10, 102, 131005, 131031 ), true ) || ( $code >= 200 && $code <= 299 ) ) {
+			return 'auth';
+		}
+		if ( $code >= 132000 && $code <= 132099 ) {
+			return 'template';
+		}
+		if ( ( 100 === $code && 33 === $subcode ) || 404 === $http ) {
+			return 'credentials';
+		}
+		if ( $transient || $http >= 500 || in_array( $code, self::NETWORK_CODES, true ) ) {
+			return 'network';
+		}
+		return 'other';
+	}
+
+	public static function category_label( $category ) {
+		$labels = array(
+			'recipient'   => __( 'recipient unavailable', 'ordercanon' ),
+			'network'     => __( 'temporary network/service failure', 'ordercanon' ),
+			'auth'        => __( 'authentication failure (token invalid, expired or lacking permission)', 'ordercanon' ),
+			'credentials' => __( 'invalid or missing API credentials / IDs', 'ordercanon' ),
+			'rate_limit'  => __( 'rate limited', 'ordercanon' ),
+			'template'    => __( 'template problem (missing, rejected, paused or wrong variables)', 'ordercanon' ),
+			'other'       => __( 'other API error', 'ordercanon' ),
+		);
+		return isset( $labels[ $category ] ) ? $labels[ $category ] : $labels['other'];
+	}
+
+	/** Safe to retry automatically? Only temporary conditions; fixes to credentials/templates need a human. */
+	public static function is_retryable( $category ) {
+		return in_array( $category, array( 'network', 'rate_limit' ), true );
+	}
+
+	/** Recipient-attributable failure (only this may mark the order unreachable). */
 	public static function is_recipient_error( $err ) {
-		return in_array( (int) self::error_info( $err, 'code' ), self::RECIPIENT_CODES, true );
+		return 'recipient' === self::classify( $err );
 	}
 
 	public static function is_rate_limited( $err ) {

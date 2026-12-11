@@ -26,6 +26,18 @@ OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmat
 * An API "200" only means a message was accepted. Message IDs are stored per order and updated from sent / delivered / read / failed webhooks (visible in the order's WhatsApp box).
 * Settings page includes a Test connection button (credentials, number, template approval, app secret).
 
+== Recipient availability & delivery handling ==
+
+Meta offers no reliable "does this number have WhatsApp?" lookup, so OrderCanon does not pretend to have one. It sends the first message, stores the returned message ID and reads delivery webhooks.
+
+* "Couldn't Reach on WhatsApp" is set only when the evidence points at the recipient: no valid phone number on the order, a synchronous Graph error 131026 (message undeliverable) on the first message, or a failed-delivery webhook with that code when no other message to the customer was delivered.
+* Every other failure is classified (network, authentication, invalid credentials/IDs, rate limit, template, other) and written to the order notes. The order stays Order Pending and On hold; temporary network and rate-limit errors are retried automatically (rate limits honour Retry-After); the rest need an administrator to fix the cause and press Resend.
+* If the order details are accepted but the confirmation request fails, that is handled separately: only the confirmation is retried and the customer is never marked unreachable because of it.
+* No delivery receipt after 2 hours (filter `ordercanon_delivery_check_delay`) is recorded as "delivery outcome unknown", never as unreachable.
+* OrderCanon never cancels or approves an order on its own because of a send failure.
+
+Limitations: error 131026 is also returned for reasons Meta does not distinguish (for example a user on an outdated app or who has not accepted WhatsApp's terms), so it is "reasonable evidence", not proof, of no account. Ambiguous codes such as 131049 / 130472 (Meta chose not to deliver) are deliberately treated as unknown. Delivery receipts can be delayed or missing if the user disabled read receipts-related settings or the webhook is down. Template approval changes (rejected/paused) arrive on a different webhook field (message_template_status_update) that this version does not process; use the Test connection button to check template status.
+
 == Setup ==
 
 1. In Meta Business Manager create two approved UTILITY templates: (a) order details with the default variables {{1}} name, {{2}} store, {{3}} order number, {{4}} items with line prices, {{5}} subtotal/discount/delivery/total, {{6}} delivery address (the variable list is configurable); (b) confirmation with variable {{1}} order number and two Quick Reply buttons, button 1 "YES – Confirm Order", button 2 "NO – Cancel Order". Customer replies are answered inside WhatsApp's 24-hour window opened by their tap.

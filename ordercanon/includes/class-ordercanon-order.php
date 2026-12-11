@@ -14,6 +14,7 @@ class OrderCanon_Order {
 	const META_WAMID  = '_ordercanon_wamid';
 	const META_ANSWER = '_ordercanon_answered_at';
 	const ACTION_SEND = 'ordercanon_send_confirmation';
+	const ACTION_CHECK = 'ordercanon_check_delivery';
 
 	const META_INIT   = '_ordercanon_initialised';
 	const META_DETAILS = '_ordercanon_details_sent';
@@ -24,6 +25,7 @@ class OrderCanon_Order {
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_checkout' ), 20, 3 );
 		add_action( 'woocommerce_store_api_checkout_order_processed', array( __CLASS__, 'handle_new_order' ), 20, 1 );
 		add_action( self::ACTION_SEND, array( __CLASS__, 'send_request' ), 10, 1 );
+		add_action( self::ACTION_CHECK, array( __CLASS__, 'check_delivery' ), 10, 1 );
 	}
 
 	/** The four confirmation states (internal id => label). */
@@ -214,7 +216,7 @@ class OrderCanon_Order {
 				self::build_vars( $order, OrderCanon_Settings::get( 'details_vars' ) )
 			);
 			if ( is_wp_error( $res1 ) ) {
-				return self::handle_send_error( $order, $res1 );
+				return self::handle_send_error( $order, $res1, 'details' );
 			}
 			$order->update_meta_data( self::META_DETAILS, time() );
 			self::record_message( $order, $res1['id'], 'details' );
@@ -229,14 +231,17 @@ class OrderCanon_Order {
 			array( self::build_payload( 'confirm', $order->get_id() ), self::build_payload( 'decline', $order->get_id() ) )
 		);
 		if ( is_wp_error( $res2 ) ) {
-			return self::handle_send_error( $order, $res2 );
+			return self::handle_send_error( $order, $res2, 'confirm' );
 		}
 		self::record_message( $order, $res2['id'], 'confirm' );
 		$order->update_meta_data( self::META_STATUS, 'pending' );
 		$order->update_meta_data( self::META_SENT, time() );
 		$order->delete_meta_data( self::META_ANSWER );
-		$order->add_order_note( __( 'OrderCanon: order details and confirmation request sent on WhatsApp.', 'ordercanon' ) );
+		$order->add_order_note( __( 'OrderCanon: order details and confirmation request accepted by WhatsApp (delivery not yet confirmed).', 'ordercanon' ) );
 		$order->save();
+		if ( function_exists( 'as_schedule_single_action' ) ) {
+			as_schedule_single_action( time() + (int) apply_filters( 'ordercanon_delivery_check_delay', 2 * HOUR_IN_SECONDS ), self::ACTION_CHECK, array( (int) $order->get_id() ), 'ordercanon' );
+		}
 		return true;
 	}
 
@@ -274,30 +279,81 @@ class OrderCanon_Order {
 		$order->save();
 	}
 
-	/** Recipient problems => Couldn't Reach; setup/transient problems are retried a few times, then noted. */
-	protected static function handle_send_error( $order, $err ) {
-		if ( OrderCanon_API::is_recipient_error( $err ) ) {
+	/**
+	 * Handle a synchronous API failure.
+	 *
+	 * Only a recipient-attributable error on the FIRST message may produce "Couldn't Reach on WhatsApp".
+	 * Everything else leaves the order Pending + On hold; temporary problems are retried, the rest wait for
+	 * an administrator (fix the cause, then Resend). Orders are never cancelled or approved from here.
+	 */
+	protected static function handle_send_error( $order, $err, $stage ) {
+		$category = OrderCanon_API::classify( $err );
+		$label    = OrderCanon_API::category_label( $category );
+
+		if ( 'recipient' === $category && 'details' === $stage ) {
 			self::mark_unreachable( $order, $err->get_error_message() );
 			return $err;
 		}
-		$limited = OrderCanon_API::is_rate_limited( $err );
-		$tries   = (int) $order->get_meta( self::META_TRIES, true ) + 1;
-		$order->update_meta_data( self::META_TRIES, $tries );
-		$max     = $limited ? 5 : 3;
-		$delay   = $limited ? max( 60, OrderCanon_API::retry_after( $err ) ) : 300 * $tries;
-		if ( $tries < $max && function_exists( 'as_schedule_single_action' ) ) {
-			as_schedule_single_action( time() + $delay, self::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
-			/* translators: 1: error, 2: attempt number, 3: seconds */
-			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %1$s. Retry %2$d scheduled in %3$ds.', 'ordercanon' ), $err->get_error_message(), $tries, $delay ) );
-		} else {
-			/* translators: %s: error message */
-			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %s. Use Resend once fixed.', 'ordercanon' ), $err->get_error_message() ) );
+
+		$stage_note = 'confirm' === $stage
+			? __( 'The order details message was accepted, but the confirmation request failed.', 'ordercanon' )
+			: __( 'The first message was not accepted.', 'ordercanon' );
+
+		$next = __( 'The order stays Pending / On hold. Fix the cause and use Resend.', 'ordercanon' );
+		if ( OrderCanon_API::is_retryable( $category ) && function_exists( 'as_schedule_single_action' ) ) {
+			$limited = 'rate_limit' === $category;
+			$tries   = (int) $order->get_meta( self::META_TRIES, true ) + 1;
+			$max     = $limited ? 5 : 3;
+			$order->update_meta_data( self::META_TRIES, $tries );
+			if ( $tries < $max ) {
+				$delay = $limited ? max( 60, OrderCanon_API::retry_after( $err ) ) : 300 * $tries;
+				as_schedule_single_action( time() + $delay, self::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
+				/* translators: 1: attempt, 2: seconds */
+				$next = sprintf( __( 'Automatic retry %1$d scheduled in %2$ds; the order stays Pending / On hold.', 'ordercanon' ), $tries, $delay );
+			} else {
+				$next = __( 'Automatic retries exhausted. The order stays Pending / On hold; use Resend.', 'ordercanon' );
+			}
 		}
+		/* translators: 1: stage note, 2: category, 3: message, 4: next step */
+		$order->add_order_note( sprintf( __( 'OrderCanon: %1$s Cause: %2$s – %3$s. %4$s', 'ordercanon' ), $stage_note, $label, $err->get_error_message(), $next ) );
 		$order->save();
 		return $err;
 	}
 
+	/** Did any message of this order reach the customer's phone? */
+	public static function any_delivered( $order ) {
+		foreach ( (array) $order->get_meta( self::META_MSGS, true ) as $m ) {
+			if ( is_array( $m ) && isset( $m['status'] ) && in_array( $m['status'], array( 'delivered', 'read' ), true ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Scheduled check: if no delivery receipt arrived the outcome is UNKNOWN. We never guess
+	 * "unreachable" from silence (receipts can be delayed, disabled, or never sent by Meta).
+	 */
+	public static function check_delivery( $order_id ) {
+		$order = wc_get_order( $order_id );
+		if ( ! $order instanceof WC_Order || 'pending' !== self::get_status( $order ) || self::any_delivered( $order ) ) {
+			return;
+		}
+		$msgs = (array) $order->get_meta( self::META_MSGS, true );
+		foreach ( $msgs as $id => $m ) {
+			if ( is_array( $m ) && in_array( $m['status'], array( 'accepted', 'sent' ), true ) ) {
+				$msgs[ $id ]['unknown'] = time();
+			}
+		}
+		$order->update_meta_data( self::META_MSGS, $msgs );
+		$order->add_order_note( __( "OrderCanon: no WhatsApp delivery receipt yet – delivery outcome unknown. The order stays Pending / On hold; check the customer manually if needed.", 'ordercanon' ) );
+		$order->save();
+	}
+
 	public static function mark_unreachable( $order, $reason ) {
+		if ( 'unreachable' === self::get_status( $order ) ) {
+			return;
+		}
 		$order->update_meta_data( self::META_STATUS, 'unreachable' );
 		$order->update_meta_data( self::META_SENT, time() );
 		/* translators: %s: reason */

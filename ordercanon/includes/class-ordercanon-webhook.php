@@ -135,15 +135,55 @@ class OrderCanon_Webhook {
 		}
 		$order = $orders[0];
 		$err   = '';
+		$code  = 0;
 		if ( 'failed' === $status ) {
-			$err = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
+			$code = isset( $st['errors'][0]['code'] ) ? (int) $st['errors'][0]['code'] : 0;
+			$err  = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
 		}
 		OrderCanon_Order::update_delivery( $order, $wamid, $status, $err );
 
-		// A failed delivery means the customer never saw the request: flag for manual handling.
-		if ( 'failed' === $status && 'pending' === OrderCanon_Order::get_status( $order ) ) {
-			OrderCanon_Order::mark_unreachable( $order, $err );
+		if ( 'failed' === $status ) {
+			self::handle_failure( $order, $wamid, $code, $err );
 		}
+	}
+
+	/**
+	 * Asynchronous failure receipt. "Couldn't Reach on WhatsApp" only for recipient-attributable codes AND when
+	 * no other message of the order was delivered (which would prove the recipient is reachable).
+	 */
+	protected static function handle_failure( $order, $wamid, $code, $err ) {
+		if ( ! in_array( OrderCanon_Order::get_status( $order ), array( 'pending' ), true ) ) {
+			return;
+		}
+		$category = OrderCanon_API::classify_code( $code );
+		$msgs     = (array) $order->get_meta( OrderCanon_Order::META_MSGS, true );
+		$type     = isset( $msgs[ $wamid ]['type'] ) ? $msgs[ $wamid ]['type'] : 'details';
+
+		if ( 'recipient' === $category ) {
+			if ( OrderCanon_Order::any_delivered( $order ) ) {
+				$order->add_order_note( sprintf( /* translators: %s: error */ __( 'OrderCanon: a WhatsApp message failed (%s) but another one was delivered, so the customer is reachable. Order stays Pending / On hold.', 'ordercanon' ), $err ) );
+				$order->save();
+				return;
+			}
+			OrderCanon_Order::mark_unreachable( $order, $err );
+			return;
+		}
+
+		$label = OrderCanon_API::category_label( $category );
+		$next  = __( 'The order stays Pending / On hold.', 'ordercanon' );
+		// Confirmation request failed asynchronously after the details were delivered: safe to resend only that message.
+		$tries = (int) $order->get_meta( OrderCanon_Order::META_TRIES, true );
+		if ( 'confirm' === $type && ( OrderCanon_API::is_retryable( $category ) || 'other' === $category ) && $tries < 3 && function_exists( 'as_schedule_single_action' ) ) {
+			$order->update_meta_data( OrderCanon_Order::META_TRIES, $tries + 1 );
+			$order->delete_meta_data( OrderCanon_Order::META_SENT ); // Details flag stays, so only the confirmation is resent.
+			as_schedule_single_action( time() + 300 * ( $tries + 1 ), OrderCanon_Order::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
+			$next = __( 'The confirmation request will be re-sent automatically; the order stays Pending / On hold.', 'ordercanon' );
+		} elseif ( 'details' === $type ) {
+			$next = __( 'The order details were not delivered; the confirmation request may still reach the customer. The order stays Pending / On hold.', 'ordercanon' );
+		}
+		/* translators: 1: message type, 2: category, 3: error code, 4: error title, 5: next step */
+		$order->add_order_note( sprintf( __( 'OrderCanon: delivery of the "%1$s" message failed. Cause: %2$s (code %3$d – %4$s). %5$s', 'ordercanon' ), $type, $label, $code, $err, $next ) );
+		$order->save();
 	}
 
 	protected static function reply( $order, $to, $key ) {

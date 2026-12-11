@@ -1,8 +1,7 @@
 <?php
 /**
- * Plugin Name:       OrderCanon – WhatsApp Order Confirmation for WooCommerce
- * Plugin URI:        https://ula.example/ordercanon
- * Description:       Automatically ask customers to confirm WooCommerce orders on WhatsApp (Meta Cloud API) and manage confirmation statuses right from the WooCommerce Orders screen.
+ * Plugin Name:       OrderCanon
+ * Description:       Automates WooCommerce order confirmation through WhatsApp.
  * Version:           1.0.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
@@ -24,6 +23,16 @@ define( 'ORDERCANON_VERSION', '1.0.0' );
 define( 'ORDERCANON_FILE', __FILE__ );
 define( 'ORDERCANON_PATH', plugin_dir_path( __FILE__ ) );
 define( 'ORDERCANON_URL', plugin_dir_url( __FILE__ ) );
+
+/**
+ * Author URI is intentionally not hard-coded: override it with the
+ * `ordercanon_author_uri` filter (or leave empty to show no link).
+ *
+ * @return string
+ */
+function ordercanon_get_author_uri() {
+	return esc_url_raw( (string) apply_filters( 'ordercanon_author_uri', '' ) );
+}
 
 // Declare compatibility with WooCommerce High-Performance Order Storage.
 add_action(

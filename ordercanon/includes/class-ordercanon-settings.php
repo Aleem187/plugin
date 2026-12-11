@@ -71,7 +71,7 @@ class OrderCanon_Settings {
 	public static function menu() {
 		add_submenu_page(
 			'woocommerce',
-			__( 'OrderCanon', 'ordercanon' ),
+			__( 'OrderCanon by ULA', 'ordercanon' ),
 			__( 'OrderCanon', 'ordercanon' ),
 			'manage_woocommerce',
 			'ordercanon',
@@ -143,8 +143,15 @@ class OrderCanon_Settings {
 		$statuses = wc_get_order_statuses();
 		?>
 		<div class="wrap ordercanon-settings">
-			<h1><?php esc_html_e( 'OrderCanon – WhatsApp Order Confirmation', 'ordercanon' ); ?></h1>
-			<p><?php esc_html_e( 'by ULA (Ultimate Leverage Arts)', 'ordercanon' ); ?></p>
+			<h1><?php esc_html_e( 'OrderCanon', 'ordercanon' ); ?> <small>v<?php echo esc_html( ORDERCANON_VERSION ); ?></small></h1>
+			<?php
+			$uri    = ordercanon_get_author_uri();
+			$author = esc_html__( 'ULA (Ultimate Leverage Arts)', 'ordercanon' );
+			if ( $uri ) {
+				$author = '<a href="' . esc_url( $uri ) . '" target="_blank" rel="noopener">' . $author . '</a>';
+			}
+			?>
+			<p class="ordercanon-brand"><?php echo wp_kses_post( sprintf( /* translators: %s: author */ __( 'OrderCanon by %s – automates WooCommerce order confirmation through WhatsApp.', 'ordercanon' ), $author ) ); ?></p>
 			<form method="post" action="options.php">
 				<?php settings_fields( 'ordercanon_group' ); ?>
 

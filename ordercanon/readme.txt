@@ -1,4 +1,4 @@
-=== OrderCanon – WhatsApp Order Confirmation for WooCommerce ===
+=== OrderCanon ===
 Contributors: ula
 Tags: woocommerce, whatsapp, order confirmation, cod, meta cloud api
 Requires at least: 6.0
@@ -7,9 +7,11 @@ Requires PHP: 7.4
 Stable tag: 1.0.0
 License: GPLv2 or later
 
-Ask customers to confirm WooCommerce orders on WhatsApp and manage confirmation status from the Orders screen. By ULA (Ultimate Leverage Arts).
+Automates WooCommerce order confirmation through WhatsApp.
 
 == Description ==
+
+OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmation through WhatsApp.
 
 * Sends an approved WhatsApp template (Meta Cloud API) with Confirm / Cancel quick-reply buttons when an order reaches the statuses you choose.
 * Webhook receives the customer's tap, verifies Meta's X-Hub-Signature-256, checks the sender matches the order phone, updates the order and replies.

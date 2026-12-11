@@ -1,0 +1,7 @@
+.ordercanon-badge{display:inline-block;padding:2px 9px;border-radius:10px;font-size:12px;line-height:1.6;font-weight:600;background:#e5e5e5;color:#3c434a}
+.ordercanon-badge.ordercanon-pending{background:#f8e3a1;color:#5c4400}
+.ordercanon-badge.ordercanon-confirmed{background:#c6e1c6;color:#2c4700}
+.ordercanon-badge.ordercanon-cancelled{background:#eba3a3;color:#570000}
+.ordercanon-badge.ordercanon-failed{background:#f1c3c3;color:#8a1f1f}
+.ordercanon-actions{margin-top:4px;font-size:12px}
+th.column-ordercanon,td.column-ordercanon{width:150px}

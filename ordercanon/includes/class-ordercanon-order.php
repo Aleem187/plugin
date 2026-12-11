@@ -15,18 +15,21 @@ class OrderCanon_Order {
 	const META_ANSWER = '_ordercanon_answered_at';
 	const ACTION_SEND = 'ordercanon_send_confirmation';
 
+	const META_INIT   = '_ordercanon_initialised';
+
 	public static function init() {
-		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'maybe_queue' ), 20, 3 );
+		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_checkout' ), 20, 3 );
+		add_action( 'woocommerce_store_api_checkout_order_processed', array( __CLASS__, 'handle_new_order' ), 20, 1 );
 		add_action( self::ACTION_SEND, array( __CLASS__, 'send_request' ), 10, 1 );
 	}
 
-	/** Status slug => label. '' means nothing was ever sent. */
+	/** The four confirmation states (internal id => label). */
 	public static function statuses() {
 		return array(
-			'pending'   => __( 'Awaiting reply', 'ordercanon' ),
-			'confirmed' => __( 'Confirmed', 'ordercanon' ),
-			'cancelled' => __( 'Cancelled', 'ordercanon' ),
-			'failed'    => __( 'Failed', 'ordercanon' ),
+			'confirmed'   => __( 'Order Confirmed', 'ordercanon' ),
+			'pending'     => __( 'Order Pending', 'ordercanon' ),
+			'declined'    => __( 'Order Declined', 'ordercanon' ),
+			'unreachable' => __( "Couldn't Reach on WhatsApp", 'ordercanon' ),
 		);
 	}
 
@@ -37,18 +40,22 @@ class OrderCanon_Order {
 
 	/* ---------------------------------------------------------------- Sending */
 
-	public static function maybe_queue( $order_id, $from, $to ) {
-		if ( ! OrderCanon_Settings::is_enabled() ) {
+	public static function on_checkout( $order_id, $posted = null, $order = null ) {
+		self::handle_new_order( $order instanceof WC_Order ? $order : wc_get_order( $order_id ) );
+	}
+
+	/** New storefront order: hold it, then queue the two WhatsApp messages. */
+	public static function handle_new_order( $order ) {
+		if ( ! $order instanceof WC_Order || ! OrderCanon_Settings::is_enabled() || $order->get_meta( self::META_INIT, true ) ) {
 			return;
 		}
-		if ( ! in_array( $to, (array) OrderCanon_Settings::get( 'trigger_statuses' ), true ) ) {
-			return;
+		$order->update_meta_data( self::META_INIT, time() );
+		$order->save();
+
+		if ( 'yes' === OrderCanon_Settings::get( 'hold_new_orders' ) && ! $order->has_status( 'on-hold' ) ) {
+			$order->update_status( 'on-hold', __( 'OrderCanon: awaiting WhatsApp confirmation.', 'ordercanon' ) );
 		}
-		$order = wc_get_order( $order_id );
-		if ( ! $order || $order instanceof WC_Order_Refund || $order->get_meta( self::META_SENT, true ) ) {
-			return;
-		}
-		self::queue( $order_id );
+		self::queue( $order->get_id() );
 	}
 
 	public static function queue( $order_id ) {
@@ -59,58 +66,97 @@ class OrderCanon_Order {
 		}
 	}
 
+	/** Human readable order summary for the details message. */
+	protected static function items_summary( $order ) {
+		$parts = array();
+		foreach ( $order->get_items() as $item ) {
+			$parts[] = $item->get_quantity() . ' x ' . $item->get_name();
+		}
+		return implode( ', ', $parts );
+	}
+
 	/**
-	 * Send the confirmation template. Returns true or WP_Error.
+	 * Send message 1 (order details) and message 2 (YES / NO buttons).
+	 * Returns true or WP_Error.
 	 */
 	public static function send_request( $order_id, $force = false ) {
 		$order = wc_get_order( $order_id );
-		if ( ! $order ) {
+		if ( ! $order instanceof WC_Order ) {
 			return new WP_Error( 'ordercanon_order', __( 'Order not found.', 'ordercanon' ) );
 		}
 		if ( ! $force && $order->get_meta( self::META_SENT, true ) ) {
 			return true;
 		}
-		if ( ! OrderCanon_Settings::is_enabled() && ! $force ) {
-			return new WP_Error( 'ordercanon_disabled', __( 'OrderCanon is not enabled.', 'ordercanon' ) );
+		if ( ! OrderCanon_Settings::is_enabled() ) {
+			$err = new WP_Error( 'ordercanon_disabled', __( 'OrderCanon is not enabled or not fully configured.', 'ordercanon' ) );
+			$order->add_order_note( 'OrderCanon: ' . $err->get_error_message() );
+			return $err;
 		}
 
 		$to = self::order_phone( $order );
 		if ( ! $to ) {
-			self::mark_failed( $order, __( 'No valid phone number on the order.', 'ordercanon' ) );
+			self::mark_unreachable( $order, __( 'no valid phone number on the order', 'ordercanon' ) );
 			return new WP_Error( 'ordercanon_phone', __( 'No valid phone number on the order.', 'ordercanon' ) );
 		}
 
-		$vars = array(
-			$order->get_billing_first_name() ? $order->get_billing_first_name() : __( 'there', 'ordercanon' ),
-			$order->get_order_number(),
-			html_entity_decode( wp_strip_all_tags( $order->get_formatted_order_total() ), ENT_QUOTES, 'UTF-8' ),
-		);
+		$name = $order->get_billing_first_name() ? $order->get_billing_first_name() : __( 'there', 'ordercanon' );
+		$num  = $order->get_order_number();
 
-		$res = OrderCanon_API::send_template(
+		$order->delete_meta_data( self::META_WAMID );
+
+		// Message 1: order details.
+		$res1 = OrderCanon_API::send_template(
 			$to,
-			$vars,
-			self::build_payload( 'confirm', $order->get_id() ),
-			self::build_payload( 'cancel', $order->get_id() )
+			OrderCanon_Settings::get( 'details_template' ),
+			array(
+				$name,
+				$num,
+				self::items_summary( $order ),
+				html_entity_decode( wp_strip_all_tags( $order->get_formatted_order_total() ), ENT_QUOTES, 'UTF-8' ),
+			)
 		);
-
-		if ( is_wp_error( $res ) ) {
-			self::mark_failed( $order, $res->get_error_message() );
-			return $res;
+		if ( is_wp_error( $res1 ) ) {
+			return self::handle_send_error( $order, $res1 );
 		}
+		$order->add_meta_data( self::META_WAMID, $res1['id'] );
+
+		// Message 2: confirmation question with YES / NO quick replies.
+		$res2 = OrderCanon_API::send_template(
+			$to,
+			OrderCanon_Settings::get( 'confirm_template' ),
+			array( $num ),
+			array( self::build_payload( 'confirm', $order->get_id() ), self::build_payload( 'decline', $order->get_id() ) )
+		);
+		if ( is_wp_error( $res2 ) ) {
+			return self::handle_send_error( $order, $res2 );
+		}
+		$order->add_meta_data( self::META_WAMID, $res2['id'] );
 
 		$order->update_meta_data( self::META_STATUS, 'pending' );
 		$order->update_meta_data( self::META_SENT, time() );
-		$order->update_meta_data( self::META_WAMID, $res['id'] );
 		$order->delete_meta_data( self::META_ANSWER );
-		$order->add_order_note( __( 'OrderCanon: WhatsApp confirmation request sent.', 'ordercanon' ) );
+		$order->add_order_note( __( 'OrderCanon: order details and confirmation request sent on WhatsApp.', 'ordercanon' ) );
 		$order->save();
 		return true;
 	}
 
-	protected static function mark_failed( $order, $reason ) {
-		$order->update_meta_data( self::META_STATUS, 'failed' );
-		/* translators: %s: error message */
-		$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp message failed – %s', 'ordercanon' ), $reason ) );
+	/** Recipient problems => Couldn't Reach; setup problems are only noted so nothing is mislabelled. */
+	protected static function handle_send_error( $order, $err ) {
+		if ( OrderCanon_API::is_recipient_error( $err ) ) {
+			self::mark_unreachable( $order, $err->get_error_message() );
+		} else {
+			/* translators: %s: error message */
+			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %s. Use Resend once fixed.', 'ordercanon' ), $err->get_error_message() ) );
+			$order->save();
+		}
+		return $err;
+	}
+
+	public static function mark_unreachable( $order, $reason ) {
+		$order->update_meta_data( self::META_STATUS, 'unreachable' );
+		$order->update_meta_data( self::META_SENT, time() );
+		/* translators: %s: reason */
+		$order->add_order_note( sprintf( __( "OrderCanon: couldn't reach customer on WhatsApp – %s. Please handle this order manually.", 'ordercanon' ), $reason ) );
 		$order->save();
 	}
 
@@ -120,7 +166,7 @@ class OrderCanon_Order {
 	 * Record a confirmation decision.
 	 *
 	 * @param WC_Order $order  Order.
-	 * @param string   $status confirmed|cancelled|pending|failed or '' to reset.
+	 * @param string   $status confirmed|pending|declined|unreachable or '' to reset.
 	 * @param string   $source Human description (e.g. "customer via WhatsApp", "admin: jane").
 	 * @param bool     $side_effects Apply configured order status changes.
 	 */
@@ -132,6 +178,7 @@ class OrderCanon_Order {
 
 		if ( '' === $status ) {
 			$order->delete_meta_data( self::META_STATUS );
+			$order->delete_meta_data( self::META_INIT );
 			$order->delete_meta_data( self::META_SENT );
 			$order->delete_meta_data( self::META_WAMID );
 			$order->delete_meta_data( self::META_ANSWER );
@@ -141,7 +188,7 @@ class OrderCanon_Order {
 		}
 
 		$order->update_meta_data( self::META_STATUS, $status );
-		if ( in_array( $status, array( 'confirmed', 'cancelled' ), true ) ) {
+		if ( in_array( $status, array( 'confirmed', 'declined' ), true ) ) {
 			$order->update_meta_data( self::META_ANSWER, time() );
 		}
 		$labels = self::statuses();
@@ -161,8 +208,11 @@ class OrderCanon_Order {
 				if ( $target && $order->get_status() !== $target ) {
 					$order->update_status( $target, __( 'OrderCanon: customer confirmed.', 'ordercanon' ) );
 				}
-			} elseif ( 'cancelled' === $status && 'yes' === OrderCanon_Settings::get( 'cancel_order' ) && 'cancelled' !== $order->get_status() ) {
-				$order->update_status( 'cancelled', __( 'OrderCanon: customer cancelled.', 'ordercanon' ) );
+			} elseif ( 'declined' === $status ) {
+				$target = OrderCanon_Settings::get( 'decline_status' );
+				if ( $target && $order->get_status() !== $target ) {
+					$order->update_status( $target, __( 'OrderCanon: order declined.', 'ordercanon' ) );
+				}
 			}
 		}
 		return true;
@@ -181,7 +231,7 @@ class OrderCanon_Order {
 	/** @return array|false array( action, order_id ) */
 	public static function parse_payload( $payload ) {
 		$parts = explode( '|', (string) $payload );
-		if ( 4 !== count( $parts ) || 'oc1' !== $parts[0] || ! in_array( $parts[1], array( 'confirm', 'cancel' ), true ) ) {
+		if ( 4 !== count( $parts ) || 'oc1' !== $parts[0] || ! in_array( $parts[1], array( 'confirm', 'decline' ), true ) ) {
 			return false;
 		}
 		$order_id = absint( $parts[2] );

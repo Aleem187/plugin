@@ -106,14 +106,14 @@ class OrderCanon_Webhook {
 		}
 
 		$current = OrderCanon_Order::get_status( $order );
-		if ( 'pending' !== $current && 'failed' !== $current ) {
+		if ( 'pending' !== $current && 'unreachable' !== $current ) {
 			self::reply( $order, $from, 'reply_already' );
 			return;
 		}
 
-		$status = 'confirm' === $action ? 'confirmed' : 'cancelled';
+		$status = 'confirm' === $action ? 'confirmed' : 'declined';
 		OrderCanon_Order::set_status( $order, $status, __( 'customer via WhatsApp', 'ordercanon' ) );
-		self::reply( $order, $from, 'confirmed' === $status ? 'reply_confirmed' : 'reply_cancelled' );
+		self::reply( $order, $from, 'confirmed' === $status ? 'reply_confirmed' : 'reply_declined' );
 	}
 
 	protected static function handle_delivery_status( $st ) {
@@ -131,10 +131,7 @@ class OrderCanon_Webhook {
 			return;
 		}
 		$err = isset( $st['errors'][0]['title'] ) ? sanitize_text_field( $st['errors'][0]['title'] ) : __( 'delivery failed', 'ordercanon' );
-		$orders[0]->update_meta_data( OrderCanon_Order::META_STATUS, 'failed' );
-		/* translators: %s: error */
-		$orders[0]->add_order_note( sprintf( __( 'OrderCanon: WhatsApp delivery failed – %s', 'ordercanon' ), $err ) );
-		$orders[0]->save();
+		OrderCanon_Order::mark_unreachable( $orders[0], $err );
 	}
 
 	protected static function reply( $order, $to, $key ) {

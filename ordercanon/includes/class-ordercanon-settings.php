@@ -25,14 +25,15 @@ class OrderCanon_Settings {
 			'app_secret'         => '',
 			'verify_token'       => '',
 			'api_version'        => 'v21.0',
-			'template_name'      => '',
+			'details_template'   => '',
+			'confirm_template'   => '',
 			'template_language'  => 'en',
 			'default_country'    => '',
-			'trigger_statuses'   => array( 'processing', 'on-hold' ),
-			'confirm_status'     => '',
-			'cancel_order'       => 'yes',
+			'hold_new_orders'    => 'yes',
+			'confirm_status'     => 'processing',
+			'decline_status'     => 'cancelled',
 			'reply_confirmed'    => 'Thank you! Your order #{order_number} is confirmed.',
-			'reply_cancelled'    => 'Your order #{order_number} has been cancelled as requested.',
+			'reply_declined'     => 'Your order #{order_number} has been declined and will not be processed.',
 			'reply_already'      => 'We have already recorded your answer for order #{order_number}.',
 			'debug'              => 'no',
 		);
@@ -61,7 +62,8 @@ class OrderCanon_Settings {
 		return 'yes' === self::get( 'enabled' )
 			&& self::get( 'phone_number_id' )
 			&& self::get( 'access_token' )
-			&& self::get( 'template_name' );
+			&& self::get( 'details_template' )
+			&& self::get( 'confirm_template' );
 	}
 
 	public static function webhook_url() {
@@ -102,11 +104,13 @@ class OrderCanon_Settings {
 		$out   = $old;
 
 		$out['enabled']           = ( isset( $input['enabled'] ) && 'yes' === $input['enabled'] ) ? 'yes' : 'no';
-		$out['cancel_order']      = ( isset( $input['cancel_order'] ) && 'yes' === $input['cancel_order'] ) ? 'yes' : 'no';
+		$out['hold_new_orders']   = ( isset( $input['hold_new_orders'] ) && 'yes' === $input['hold_new_orders'] ) ? 'yes' : 'no';
 		$out['debug']             = ( isset( $input['debug'] ) && 'yes' === $input['debug'] ) ? 'yes' : 'no';
 		$out['phone_number_id']   = preg_replace( '/\D/', '', isset( $input['phone_number_id'] ) ? $input['phone_number_id'] : '' );
 		$out['api_version']       = preg_match( '/^v\d+\.\d+$/', isset( $input['api_version'] ) ? trim( $input['api_version'] ) : '' ) ? trim( $input['api_version'] ) : 'v21.0';
-		$out['template_name']     = preg_replace( '/[^a-z0-9_]/', '', strtolower( isset( $input['template_name'] ) ? $input['template_name'] : '' ) );
+		foreach ( array( 'details_template', 'confirm_template' ) as $tk ) {
+			$out[ $tk ] = preg_replace( '/[^a-z0-9_]/', '', strtolower( isset( $input[ $tk ] ) ? $input[ $tk ] : '' ) );
+		}
 		$out['template_language'] = preg_replace( '/[^A-Za-z_]/', '', isset( $input['template_language'] ) ? $input['template_language'] : 'en' );
 		$out['default_country']   = strtoupper( preg_replace( '/[^A-Za-z]/', '', isset( $input['default_country'] ) ? $input['default_country'] : '' ) );
 
@@ -122,13 +126,12 @@ class OrderCanon_Settings {
 
 		$valid                    = array_keys( wc_get_order_statuses() );
 		$valid                    = array_map( static function ( $s ) { return preg_replace( '/^wc-/', '', $s ); }, $valid );
-		$triggers                 = isset( $input['trigger_statuses'] ) && is_array( $input['trigger_statuses'] ) ? $input['trigger_statuses'] : array();
-		$out['trigger_statuses']  = array_values( array_intersect( array_map( 'sanitize_key', $triggers ), $valid ) );
+		foreach ( array( 'confirm_status', 'decline_status' ) as $sk ) {
+			$v          = isset( $input[ $sk ] ) ? sanitize_key( $input[ $sk ] ) : '';
+			$out[ $sk ] = in_array( $v, $valid, true ) ? $v : '';
+		}
 
-		$cs                       = isset( $input['confirm_status'] ) ? sanitize_key( $input['confirm_status'] ) : '';
-		$out['confirm_status']    = in_array( $cs, $valid, true ) ? $cs : '';
-
-		foreach ( array( 'reply_confirmed', 'reply_cancelled', 'reply_already' ) as $k ) {
+		foreach ( array( 'reply_confirmed', 'reply_declined', 'reply_already' ) as $k ) {
 			$out[ $k ] = isset( $input[ $k ] ) ? sanitize_textarea_field( $input[ $k ] ) : $old[ $k ];
 		}
 		return $out;
@@ -162,13 +165,9 @@ class OrderCanon_Settings {
 						<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[enabled]" value="yes" <?php checked( $o['enabled'], 'yes' ); ?>> <?php esc_html_e( 'Send WhatsApp confirmation requests automatically', 'ordercanon' ); ?></label></td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Send when order becomes', 'ordercanon' ); ?></th>
-						<td>
-							<?php foreach ( $statuses as $slug => $label ) : $s = preg_replace( '/^wc-/', '', $slug ); ?>
-								<label style="display:inline-block;margin-right:14px"><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[trigger_statuses][]" value="<?php echo esc_attr( $s ); ?>" <?php checked( in_array( $s, (array) $o['trigger_statuses'], true ) ); ?>> <?php echo esc_html( $label ); ?></label>
-							<?php endforeach; ?>
-							<p class="description"><?php esc_html_e( 'Each order is messaged once automatically. You can resend manually from the Orders screen.', 'ordercanon' ); ?></p>
-						</td>
+						<th scope="row"><?php esc_html_e( 'New orders', 'ordercanon' ); ?></th>
+						<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[hold_new_orders]" value="yes" <?php checked( $o['hold_new_orders'], 'yes' ); ?>> <?php esc_html_e( 'Place new orders On hold while awaiting confirmation', 'ordercanon' ); ?></label>
+						<p class="description"><?php esc_html_e( 'Every new storefront order is messaged once automatically. Use Resend on the Orders screen for retries.', 'ordercanon' ); ?></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="oc_country"><?php esc_html_e( 'Default country code', 'ordercanon' ); ?></label></th>
@@ -207,14 +206,21 @@ class OrderCanon_Settings {
 					</tr>
 				</table>
 
-				<h2><?php esc_html_e( 'Message template', 'ordercanon' ); ?></h2>
-				<p><?php esc_html_e( 'Create and get approval for a UTILITY template in Meta Business Manager with three body variables and two Quick Reply buttons (first = Confirm, second = Cancel):', 'ordercanon' ); ?></p>
-				<pre style="background:#fff;border:1px solid #ccd0d4;padding:10px;max-width:760px;white-space:pre-wrap">Hi {{1}}, thanks for your order #{{2}} totalling {{3}}. Please confirm your order.
-[ Confirm order ]   [ Cancel order ]</pre>
+				<h2><?php esc_html_e( 'Message templates', 'ordercanon' ); ?></h2>
+				<p><?php esc_html_e( 'Two approved UTILITY templates are needed, because WhatsApp only allows business-initiated messages as templates:', 'ordercanon' ); ?></p>
+				<pre class="ordercanon-pre">1) Order details – variables: {{1}} customer name, {{2}} order number, {{3}} items, {{4}} total
+   "Hi {{1}}, we received your order #{{2}}: {{3}}. Total: {{4}}."
+
+2) Confirmation – variable: {{1}} order number, two Quick Reply buttons (1st = YES, 2nd = NO)
+   "Do you confirm order #{{1}}?"      [ YES ]   [ NO ]</pre>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th scope="row"><label for="oc_tpl"><?php esc_html_e( 'Template name', 'ordercanon' ); ?></label></th>
-						<td><input id="oc_tpl" type="text" class="regular-text" name="<?php echo esc_attr( $name ); ?>[template_name]" value="<?php echo esc_attr( $o['template_name'] ); ?>" placeholder="order_confirmation"></td>
+						<th scope="row"><label for="oc_tpl1"><?php esc_html_e( 'Order details template', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_tpl1" type="text" class="regular-text" name="<?php echo esc_attr( $name ); ?>[details_template]" value="<?php echo esc_attr( $o['details_template'] ); ?>" placeholder="order_details"></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="oc_tpl2"><?php esc_html_e( 'Confirmation template (YES / NO)', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_tpl2" type="text" class="regular-text" name="<?php echo esc_attr( $name ); ?>[confirm_template]" value="<?php echo esc_attr( $o['confirm_template'] ); ?>" placeholder="order_confirm_yes_no"></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="oc_lang"><?php esc_html_e( 'Template language code', 'ordercanon' ); ?></label></th>
@@ -225,8 +231,8 @@ class OrderCanon_Settings {
 				<h2><?php esc_html_e( 'Customer replies and order handling', 'ordercanon' ); ?></h2>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th scope="row"><label for="oc_cs"><?php esc_html_e( 'When customer confirms', 'ordercanon' ); ?></label></th>
-						<td><select id="oc_cs" name="<?php echo esc_attr( $name ); ?>[confirm_status]">
+						<th scope="row"><label for="oc_confirm_status"><?php esc_html_e( 'When customer answers YES', 'ordercanon' ); ?></label></th>
+						<td><select id="oc_confirm_status" name="<?php echo esc_attr( $name ); ?>[confirm_status]">
 							<option value=""><?php esc_html_e( '— Keep current order status —', 'ordercanon' ); ?></option>
 							<?php foreach ( $statuses as $slug => $label ) : $s = preg_replace( '/^wc-/', '', $slug ); ?>
 								<option value="<?php echo esc_attr( $s ); ?>" <?php selected( $o['confirm_status'], $s ); ?>><?php echo esc_html( sprintf( /* translators: %s: status */ __( 'Change to %s', 'ordercanon' ), $label ) ); ?></option>
@@ -234,13 +240,18 @@ class OrderCanon_Settings {
 						</select></td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'When customer cancels', 'ordercanon' ); ?></th>
-						<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[cancel_order]" value="yes" <?php checked( $o['cancel_order'], 'yes' ); ?>> <?php esc_html_e( 'Set the WooCommerce order to Cancelled', 'ordercanon' ); ?></label></td>
+						<th scope="row"><label for="oc_decline_status"><?php esc_html_e( 'When customer answers NO', 'ordercanon' ); ?></label></th>
+						<td><select id="oc_decline_status" name="<?php echo esc_attr( $name ); ?>[decline_status]">
+							<option value=""><?php esc_html_e( '— Keep current order status —', 'ordercanon' ); ?></option>
+							<?php foreach ( $statuses as $slug => $label ) : $s = preg_replace( '/^wc-/', '', $slug ); ?>
+								<option value="<?php echo esc_attr( $s ); ?>" <?php selected( $o['decline_status'], $s ); ?>><?php echo esc_html( sprintf( /* translators: %s: status */ __( 'Change to %s', 'ordercanon' ), $label ) ); ?></option>
+							<?php endforeach; ?>
+						</select></td>
 					</tr>
 					<?php
 					$replies = array(
-						'reply_confirmed' => __( 'Reply after confirm', 'ordercanon' ),
-						'reply_cancelled' => __( 'Reply after cancel', 'ordercanon' ),
+						'reply_confirmed' => __( 'Reply after YES', 'ordercanon' ),
+						'reply_declined'  => __( 'Reply after NO', 'ordercanon' ),
 						'reply_already'   => __( 'Reply if already answered', 'ordercanon' ),
 					);
 					foreach ( $replies as $key => $label ) :

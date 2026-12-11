@@ -74,7 +74,7 @@ class OrderCanon_Admin {
 
 	protected static function badge( $status ) {
 		$labels = OrderCanon_Order::statuses();
-		$label  = isset( $labels[ $status ] ) ? $labels[ $status ] : __( 'Not sent', 'ordercanon' );
+		$label  = isset( $labels[ $status ] ) ? $labels[ $status ] : __( 'No request sent', 'ordercanon' );
 		$class  = $status ? $status : 'none';
 		return '<span class="ordercanon-badge ordercanon-' . esc_attr( $class ) . '">' . esc_html( $label ) . '</span>';
 	}
@@ -92,8 +92,8 @@ class OrderCanon_Admin {
 		if ( 'confirmed' !== $status ) {
 			$links[] = self::action_link( $order->get_id(), 'confirm', __( 'Confirm', 'ordercanon' ) );
 		}
-		if ( 'cancelled' !== $status ) {
-			$links[] = self::action_link( $order->get_id(), 'cancel', __( 'Cancel', 'ordercanon' ) );
+		if ( 'declined' !== $status ) {
+			$links[] = self::action_link( $order->get_id(), 'decline', __( 'Decline', 'ordercanon' ) );
 		}
 		$links[] = self::action_link( $order->get_id(), 'send', $status ? __( 'Resend', 'ordercanon' ) : __( 'Send', 'ordercanon' ) );
 		echo '<div class="ordercanon-actions">' . implode( ' | ', $links ) . '</div>'; // phpcs:ignore WordPress.Security.EscapeOutput -- links escaped.
@@ -118,8 +118,8 @@ class OrderCanon_Admin {
 
 	protected static function dropdown() {
 		$current = isset( $_GET['oc_status'] ) ? sanitize_key( wp_unslash( $_GET['oc_status'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification
-		echo '<select name="oc_status"><option value="">' . esc_html__( 'All WhatsApp statuses', 'ordercanon' ) . '</option>';
-		echo '<option value="none"' . selected( $current, 'none', false ) . '>' . esc_html__( 'Not sent', 'ordercanon' ) . '</option>';
+		echo '<select name="oc_status"><option value="">' . esc_html__( 'All confirmation states', 'ordercanon' ) . '</option>';
+		echo '<option value="none"' . selected( $current, 'none', false ) . '>' . esc_html__( 'No request sent', 'ordercanon' ) . '</option>';
 		foreach ( OrderCanon_Order::statuses() as $slug => $label ) {
 			echo '<option value="' . esc_attr( $slug ) . '"' . selected( $current, $slug, false ) . '>' . esc_html( $label ) . '</option>';
 		}
@@ -173,9 +173,9 @@ class OrderCanon_Admin {
 	/* ------------------------------------------------------------ Bulk actions */
 
 	public static function bulk_actions( $actions ) {
-		$actions['ordercanon_send']    = __( 'WhatsApp: send confirmation request', 'ordercanon' );
+		$actions['ordercanon_send']    = __( 'WhatsApp: (re)send confirmation request', 'ordercanon' );
 		$actions['ordercanon_confirm'] = __( 'WhatsApp: mark as confirmed', 'ordercanon' );
-		$actions['ordercanon_cancel']  = __( 'WhatsApp: mark as cancelled', 'ordercanon' );
+		$actions['ordercanon_decline']  = __( 'WhatsApp: mark as declined', 'ordercanon' );
 		return $actions;
 	}
 
@@ -225,8 +225,8 @@ class OrderCanon_Admin {
 				return OrderCanon_Order::send_request( $order_id, true );
 			case 'confirm':
 				return OrderCanon_Order::set_status( $order, 'confirmed', $src );
-			case 'cancel':
-				return OrderCanon_Order::set_status( $order, 'cancelled', $src );
+			case 'decline':
+				return OrderCanon_Order::set_status( $order, 'declined', $src );
 			case 'reset':
 				return OrderCanon_Order::set_status( $order, '', $src );
 		}
@@ -237,7 +237,7 @@ class OrderCanon_Admin {
 		$order_id = isset( $_GET['order_id'] ) ? absint( $_GET['order_id'] ) : 0;
 		$do       = isset( $_GET['do'] ) ? sanitize_key( wp_unslash( $_GET['do'] ) ) : '';
 
-		if ( ! in_array( $do, array( 'send', 'confirm', 'cancel', 'reset' ), true ) ) {
+		if ( ! in_array( $do, array( 'send', 'confirm', 'decline', 'reset' ), true ) ) {
 			wp_die( esc_html__( 'Invalid action.', 'ordercanon' ), '', array( 'response' => 400 ) );
 		}
 		check_admin_referer( 'ordercanon_' . $do . '_' . $order_id );
@@ -309,7 +309,7 @@ class OrderCanon_Admin {
 			echo '<p class="ordercanon-actions">';
 			echo self::action_link( $id, 'send', $status ? __( 'Resend request', 'ordercanon' ) : __( 'Send request', 'ordercanon' ) ) . ' | '; // phpcs:ignore WordPress.Security.EscapeOutput
 			echo self::action_link( $id, 'confirm', __( 'Mark confirmed', 'ordercanon' ) ) . ' | '; // phpcs:ignore WordPress.Security.EscapeOutput
-			echo self::action_link( $id, 'cancel', __( 'Mark cancelled', 'ordercanon' ) ); // phpcs:ignore WordPress.Security.EscapeOutput
+			echo self::action_link( $id, 'decline', __( 'Mark declined', 'ordercanon' ) ); // phpcs:ignore WordPress.Security.EscapeOutput
 			if ( $status ) {
 				echo ' | ' . self::action_link( $id, 'reset', __( 'Reset', 'ordercanon' ) ); // phpcs:ignore WordPress.Security.EscapeOutput
 			}

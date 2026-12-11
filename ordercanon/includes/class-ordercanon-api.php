@@ -45,20 +45,34 @@ class OrderCanon_API {
 
 		if ( $code < 200 || $code >= 300 || empty( $data['messages'][0]['id'] ) ) {
 			$msg = isset( $data['error']['message'] ) ? $data['error']['message'] : sprintf( 'HTTP %d', $code );
-			return new WP_Error( 'ordercanon_api', $msg );
+			$err_code = isset( $data['error']['code'] ) ? (int) $data['error']['code'] : 0;
+			return new WP_Error( 'ordercanon_api', $msg, array( 'code' => $err_code ) );
 		}
 		return array( 'id' => sanitize_text_field( $data['messages'][0]['id'] ) );
 	}
 
 	/**
-	 * Send the approved confirmation template with 3 body variables and 2 quick-reply payloads.
+	 * Send an approved template. $payloads (optional) adds quick-reply buttons in order (YES, NO).
 	 */
-	public static function send_template( $to, array $vars, $confirm_payload, $cancel_payload ) {
+	public static function send_template( $to, $template, array $vars, array $payloads = array() ) {
 		$params = array();
 		foreach ( $vars as $v ) {
+			// Template variables may not contain newlines, tabs or long runs of spaces.
 			$params[] = array(
 				'type' => 'text',
-				'text' => mb_substr( preg_replace( '/\s+/', ' ', (string) $v ), 0, 200 ),
+				'text' => mb_substr( trim( preg_replace( '/\s+/', ' ', (string) $v ) ), 0, 200 ),
+			);
+		}
+		$components = array();
+		if ( $params ) {
+			$components[] = array( 'type' => 'body', 'parameters' => $params );
+		}
+		foreach ( array_values( $payloads ) as $i => $payload ) {
+			$components[] = array(
+				'type'       => 'button',
+				'sub_type'   => 'quick_reply',
+				'index'      => (string) $i,
+				'parameters' => array( array( 'type' => 'payload', 'payload' => $payload ) ),
 			);
 		}
 		return self::post_message(
@@ -66,26 +80,25 @@ class OrderCanon_API {
 				'to'       => $to,
 				'type'     => 'template',
 				'template' => array(
-					'name'       => OrderCanon_Settings::get( 'template_name' ),
+					'name'       => $template,
 					'language'   => array( 'code' => OrderCanon_Settings::get( 'template_language' ) ),
-					'components' => array(
-						array( 'type' => 'body', 'parameters' => $params ),
-						array(
-							'type'       => 'button',
-							'sub_type'   => 'quick_reply',
-							'index'      => '0',
-							'parameters' => array( array( 'type' => 'payload', 'payload' => $confirm_payload ) ),
-						),
-						array(
-							'type'       => 'button',
-							'sub_type'   => 'quick_reply',
-							'index'      => '1',
-							'parameters' => array( array( 'type' => 'payload', 'payload' => $cancel_payload ) ),
-						),
-					),
+					'components' => $components,
 				),
 			)
 		);
+	}
+
+	/**
+	 * True when the API error means the recipient cannot receive WhatsApp messages
+	 * (as opposed to a configuration, token or rate-limit problem on our side).
+	 */
+	public static function is_recipient_error( $err ) {
+		if ( ! is_wp_error( $err ) ) {
+			return false;
+		}
+		$data = $err->get_error_data();
+		$code = is_array( $data ) && isset( $data['code'] ) ? (int) $data['code'] : 0;
+		return in_array( $code, array( 131026, 131021, 131030, 131047, 133010 ), true );
 	}
 
 	/** Free-form text (only deliverable inside the 24h customer-service window). */

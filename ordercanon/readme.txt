@@ -13,7 +13,7 @@ Automates WooCommerce order confirmation through WhatsApp.
 
 OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmation through WhatsApp.
 
-* New storefront orders are placed On hold, then the customer gets two WhatsApp messages (Meta Cloud API): order details, then a confirmation question with YES / NO quick-reply buttons.
+* New orders paid with an eligible payment method (default: Cash on delivery, configurable) are placed On hold, marked Order Pending and processed exactly once; other orders are never touched. The customer then gets two WhatsApp messages, then the customer gets two WhatsApp messages (Meta Cloud API): order details, then a confirmation question with YES / NO quick-reply buttons.
 * Four confirmation states, stored as order meta separately from WooCommerce statuses: Order Confirmed, Order Pending, Order Declined, Couldn't Reach on WhatsApp.
 * YES / NO updates the confirmation state and (configurable) the WooCommerce order status. Webhook verifies Meta's X-Hub-Signature-256 and that the sender matches the order phone.
 * If the customer can't be reached on WhatsApp the order is marked "Couldn't Reach on WhatsApp" for manual handling in the dashboard. No email or admin WhatsApp alerts.
@@ -21,7 +21,7 @@ OrderCanon by ULA (Ultimate Leverage Arts) automates WooCommerce order confirmat
 
 == Setup ==
 
-1. In Meta Business Manager create two approved UTILITY templates: (a) order details with variables {{1}} name, {{2}} order number, {{3}} items, {{4}} total; (b) confirmation with variable {{1}} order number and two Quick Reply buttons, YES first and NO second.
+1. In Meta Business Manager create two approved UTILITY templates: (a) order details with the default variables {{1}} name, {{2}} store, {{3}} order number, {{4}} items with line prices, {{5}} subtotal/discount/delivery/total, {{6}} delivery address (the variable list is configurable); (b) confirmation with variable {{1}} order number and two Quick Reply buttons, button 1 "YES – Confirm Order", button 2 "NO – Cancel Order". Customer replies are answered inside WhatsApp's 24-hour window opened by their tap.
 2. WooCommerce → OrderCanon: enter Phone number ID, permanent access token, App secret, both template names and the language.
 3. In your Meta app → WhatsApp → Configuration, set the Callback URL and Verify token shown on the settings page and subscribe to the "messages" field.
 4. Tick Enable.

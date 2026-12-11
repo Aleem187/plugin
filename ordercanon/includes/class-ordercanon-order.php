@@ -16,6 +16,8 @@ class OrderCanon_Order {
 	const ACTION_SEND = 'ordercanon_send_confirmation';
 
 	const META_INIT   = '_ordercanon_initialised';
+	const META_DETAILS = '_ordercanon_details_sent';
+	const META_TRIES  = '_ordercanon_attempts';
 
 	public static function init() {
 		add_action( 'woocommerce_checkout_order_processed', array( __CLASS__, 'on_checkout' ), 20, 3 );
@@ -44,17 +46,33 @@ class OrderCanon_Order {
 		self::handle_new_order( $order instanceof WC_Order ? $order : wc_get_order( $order_id ) );
 	}
 
-	/** New storefront order: hold it, then queue the two WhatsApp messages. */
+	/** True for orders OrderCanon should manage (payment method + not already handled elsewhere). */
+	public static function is_eligible( $order ) {
+		if ( ! $order instanceof WC_Order || $order instanceof WC_Order_Refund ) {
+			return false;
+		}
+		$methods = (array) OrderCanon_Settings::get( 'payment_methods' );
+		if ( ! in_array( $order->get_payment_method(), $methods, true ) ) {
+			return false;
+		}
+		// Leave orders alone that another workflow already moved on (completed, paid online, failed...).
+		return $order->has_status( array( 'pending', 'processing', 'on-hold' ) );
+	}
+
+	/** New storefront order: hold it, mark Pending, then schedule the two WhatsApp messages (once). */
 	public static function handle_new_order( $order ) {
-		if ( ! $order instanceof WC_Order || ! OrderCanon_Settings::is_enabled() || $order->get_meta( self::META_INIT, true ) ) {
+		if ( ! OrderCanon_Settings::is_enabled() || ! self::is_eligible( $order ) || $order->get_meta( self::META_INIT, true ) ) {
 			return;
 		}
+		// Mark as processed first so repeated checkout events do nothing.
 		$order->update_meta_data( self::META_INIT, time() );
+		$order->update_meta_data( self::META_STATUS, 'pending' );
 		$order->save();
 
-		if ( 'yes' === OrderCanon_Settings::get( 'hold_new_orders' ) && ! $order->has_status( 'on-hold' ) ) {
+		if ( ! $order->has_status( 'on-hold' ) ) {
 			$order->update_status( 'on-hold', __( 'OrderCanon: awaiting WhatsApp confirmation.', 'ordercanon' ) );
 		}
+		$order->add_order_note( __( 'OrderCanon: confirmation state set to Order Pending; WhatsApp messages scheduled.', 'ordercanon' ) );
 		self::queue( $order->get_id() );
 	}
 
@@ -66,17 +84,88 @@ class OrderCanon_Order {
 		}
 	}
 
-	/** Human readable order summary for the details message. */
-	protected static function items_summary( $order ) {
-		$parts = array();
-		foreach ( $order->get_items() as $item ) {
-			$parts[] = $item->get_quantity() . ' x ' . $item->get_name();
-		}
-		return implode( ', ', $parts );
+	/* ------------------------------------------------------ Message variables */
+
+	/** Plain-text money using store currency + WooCommerce formatting. */
+	protected static function money( $amount, $order ) {
+		return html_entity_decode( wp_strip_all_tags( wc_price( $amount, array( 'currency' => $order->get_currency() ) ) ), ENT_QUOTES, 'UTF-8' );
 	}
+
+	/** Available variable tokens for the template mapping settings. */
+	public static function tokens() {
+		return array( 'first_name', 'last_name', 'store_name', 'order_number', 'items', 'subtotal', 'shipping', 'discount', 'total', 'totals', 'address', 'payment_method', 'order_date' );
+	}
+
+	public static function token_value( $token, $order ) {
+		switch ( $token ) {
+			case 'first_name':
+				return $order->get_billing_first_name() ? $order->get_billing_first_name() : __( 'there', 'ordercanon' );
+			case 'last_name':
+				return $order->get_billing_last_name();
+			case 'store_name':
+				return wp_specialchars_decode( get_bloginfo( 'name' ), ENT_QUOTES );
+			case 'order_number':
+				return $order->get_order_number();
+			case 'items':
+				// Template variables cannot contain line breaks, so lines are joined with " | ".
+				$lines = array();
+				foreach ( $order->get_items() as $item ) {
+					$lines[] = sprintf(
+						'%d × %s – %s',
+						$item->get_quantity(),
+						mb_substr( $item->get_name(), 0, 60 ),
+						self::money( $order->get_line_total( $item, true, true ), $order )
+					);
+				}
+				return implode( ' | ', $lines );
+			case 'subtotal':
+				return self::money( $order->get_subtotal(), $order );
+			case 'shipping':
+				$ship = (float) $order->get_shipping_total() + (float) $order->get_shipping_tax();
+				return $ship > 0 ? self::money( $ship, $order ) : __( 'Free', 'ordercanon' );
+			case 'discount':
+				return $order->get_total_discount() > 0 ? '-' . self::money( $order->get_total_discount(), $order ) : '';
+			case 'total':
+				return self::money( $order->get_total(), $order );
+			case 'totals':
+				$parts   = array();
+				$parts[] = __( 'Subtotal', 'ordercanon' ) . ': ' . self::token_value( 'subtotal', $order );
+				if ( $order->get_total_discount() > 0 ) {
+					$parts[] = __( 'Discount', 'ordercanon' ) . ': ' . self::token_value( 'discount', $order );
+				}
+				$parts[] = __( 'Delivery', 'ordercanon' ) . ': ' . self::token_value( 'shipping', $order );
+				$parts[] = __( 'Total', 'ordercanon' ) . ': ' . self::token_value( 'total', $order );
+				return implode( ' | ', $parts );
+			case 'address':
+				$addr = $order->get_formatted_shipping_address();
+				if ( ! $addr ) {
+					$addr = $order->get_formatted_billing_address();
+				}
+				$addr = str_replace( array( '<br/>', '<br>', '<br />' ), ', ', (string) $addr );
+				return html_entity_decode( wp_strip_all_tags( $addr ), ENT_QUOTES, 'UTF-8' );
+			case 'payment_method':
+				return $order->get_payment_method_title();
+			case 'order_date':
+				return wc_format_datetime( $order->get_date_created() );
+		}
+		return '';
+	}
+
+	/** Build template body variables from a comma separated token list. */
+	public static function build_vars( $order, $mapping ) {
+		$vars = array();
+		foreach ( array_filter( array_map( 'trim', explode( ',', (string) $mapping ) ) ) as $token ) {
+			$v      = self::token_value( $token, $order );
+			$vars[] = '' === trim( (string) $v ) ? '-' : $v; // Meta rejects empty variables.
+		}
+		return $vars;
+	}
+
+	/* ----------------------------------------------------------------- Sending */
 
 	/**
 	 * Send message 1 (order details) and message 2 (YES / NO buttons).
+	 * Idempotent: message 1 is never repeated by automatic retries.
 	 * Returns true or WP_Error.
 	 */
 	public static function send_request( $order_id, $force = false ) {
@@ -85,53 +174,62 @@ class OrderCanon_Order {
 			return new WP_Error( 'ordercanon_order', __( 'Order not found.', 'ordercanon' ) );
 		}
 		if ( ! $force && $order->get_meta( self::META_SENT, true ) ) {
-			return true;
+			return true; // Already delivered once.
 		}
 		if ( ! OrderCanon_Settings::is_enabled() ) {
 			$err = new WP_Error( 'ordercanon_disabled', __( 'OrderCanon is not enabled or not fully configured.', 'ordercanon' ) );
 			$order->add_order_note( 'OrderCanon: ' . $err->get_error_message() );
 			return $err;
 		}
+		$lock = 'ordercanon_lock_' . $order->get_id();
+		if ( get_transient( $lock ) ) {
+			return true; // Another request is already sending this order.
+		}
+		set_transient( $lock, 1, 60 );
+		$result = self::do_send( $order, $force );
+		delete_transient( $lock );
+		return $result;
+	}
 
+	protected static function do_send( $order, $force ) {
 		$to = self::order_phone( $order );
 		if ( ! $to ) {
 			self::mark_unreachable( $order, __( 'no valid phone number on the order', 'ordercanon' ) );
 			return new WP_Error( 'ordercanon_phone', __( 'No valid phone number on the order.', 'ordercanon' ) );
 		}
 
-		$name = $order->get_billing_first_name() ? $order->get_billing_first_name() : __( 'there', 'ordercanon' );
-		$num  = $order->get_order_number();
-
-		$order->delete_meta_data( self::META_WAMID );
-
-		// Message 1: order details.
-		$res1 = OrderCanon_API::send_template(
-			$to,
-			OrderCanon_Settings::get( 'details_template' ),
-			array(
-				$name,
-				$num,
-				self::items_summary( $order ),
-				html_entity_decode( wp_strip_all_tags( $order->get_formatted_order_total() ), ENT_QUOTES, 'UTF-8' ),
-			)
-		);
-		if ( is_wp_error( $res1 ) ) {
-			return self::handle_send_error( $order, $res1 );
+		if ( $force ) {
+			$order->delete_meta_data( self::META_DETAILS );
+			$order->delete_meta_data( self::META_TRIES );
+			$order->delete_meta_data( self::META_WAMID );
 		}
-		$order->add_meta_data( self::META_WAMID, $res1['id'] );
 
-		// Message 2: confirmation question with YES / NO quick replies.
+		// Message 1: order details (skipped if an earlier attempt already delivered it).
+		if ( ! $order->get_meta( self::META_DETAILS, true ) ) {
+			$res1 = OrderCanon_API::send_template(
+				$to,
+				OrderCanon_Settings::get( 'details_template' ),
+				self::build_vars( $order, OrderCanon_Settings::get( 'details_vars' ) )
+			);
+			if ( is_wp_error( $res1 ) ) {
+				return self::handle_send_error( $order, $res1 );
+			}
+			$order->update_meta_data( self::META_DETAILS, time() );
+			$order->add_meta_data( self::META_WAMID, $res1['id'] );
+			$order->save();
+		}
+
+		// Message 2: confirmation question with YES / NO quick replies carrying signed order ids.
 		$res2 = OrderCanon_API::send_template(
 			$to,
 			OrderCanon_Settings::get( 'confirm_template' ),
-			array( $num ),
+			self::build_vars( $order, OrderCanon_Settings::get( 'confirm_vars' ) ),
 			array( self::build_payload( 'confirm', $order->get_id() ), self::build_payload( 'decline', $order->get_id() ) )
 		);
 		if ( is_wp_error( $res2 ) ) {
 			return self::handle_send_error( $order, $res2 );
 		}
 		$order->add_meta_data( self::META_WAMID, $res2['id'] );
-
 		$order->update_meta_data( self::META_STATUS, 'pending' );
 		$order->update_meta_data( self::META_SENT, time() );
 		$order->delete_meta_data( self::META_ANSWER );
@@ -140,15 +238,23 @@ class OrderCanon_Order {
 		return true;
 	}
 
-	/** Recipient problems => Couldn't Reach; setup problems are only noted so nothing is mislabelled. */
+	/** Recipient problems => Couldn't Reach; setup/transient problems are retried a few times, then noted. */
 	protected static function handle_send_error( $order, $err ) {
 		if ( OrderCanon_API::is_recipient_error( $err ) ) {
 			self::mark_unreachable( $order, $err->get_error_message() );
+			return $err;
+		}
+		$tries = (int) $order->get_meta( self::META_TRIES, true ) + 1;
+		$order->update_meta_data( self::META_TRIES, $tries );
+		if ( $tries < 3 && function_exists( 'as_schedule_single_action' ) ) {
+			as_schedule_single_action( time() + 300 * $tries, self::ACTION_SEND, array( (int) $order->get_id() ), 'ordercanon' );
+			/* translators: 1: error, 2: attempt number */
+			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %1$s. Retry %2$d scheduled.', 'ordercanon' ), $err->get_error_message(), $tries ) );
 		} else {
 			/* translators: %s: error message */
 			$order->add_order_note( sprintf( __( 'OrderCanon: WhatsApp send error – %s. Use Resend once fixed.', 'ordercanon' ), $err->get_error_message() ) );
-			$order->save();
 		}
+		$order->save();
 		return $err;
 	}
 
@@ -179,6 +285,8 @@ class OrderCanon_Order {
 		if ( '' === $status ) {
 			$order->delete_meta_data( self::META_STATUS );
 			$order->delete_meta_data( self::META_INIT );
+			$order->delete_meta_data( self::META_DETAILS );
+			$order->delete_meta_data( self::META_TRIES );
 			$order->delete_meta_data( self::META_SENT );
 			$order->delete_meta_data( self::META_WAMID );
 			$order->delete_meta_data( self::META_ANSWER );

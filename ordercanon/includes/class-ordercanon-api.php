@@ -60,7 +60,7 @@ class OrderCanon_API {
 			// Template variables may not contain newlines, tabs or long runs of spaces.
 			$params[] = array(
 				'type' => 'text',
-				'text' => mb_substr( trim( preg_replace( '/\s+/', ' ', (string) $v ) ), 0, 200 ),
+				'text' => mb_substr( trim( preg_replace( '/\s+/', ' ', (string) $v ) ), 0, 1000 ),
 			);
 		}
 		$components = array();

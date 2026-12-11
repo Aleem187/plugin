@@ -29,7 +29,9 @@ class OrderCanon_Settings {
 			'confirm_template'   => '',
 			'template_language'  => 'en',
 			'default_country'    => '',
-			'hold_new_orders'    => 'yes',
+			'payment_methods'    => array( 'cod' ),
+			'details_vars'       => 'first_name,store_name,order_number,items,totals,address',
+			'confirm_vars'       => 'order_number',
 			'confirm_status'     => 'processing',
 			'decline_status'     => 'cancelled',
 			'reply_confirmed'    => 'Thank you! Your order #{order_number} is confirmed.',
@@ -104,7 +106,13 @@ class OrderCanon_Settings {
 		$out   = $old;
 
 		$out['enabled']           = ( isset( $input['enabled'] ) && 'yes' === $input['enabled'] ) ? 'yes' : 'no';
-		$out['hold_new_orders']   = ( isset( $input['hold_new_orders'] ) && 'yes' === $input['hold_new_orders'] ) ? 'yes' : 'no';
+		$pm                       = isset( $input['payment_methods'] ) && is_array( $input['payment_methods'] ) ? $input['payment_methods'] : array();
+		$out['payment_methods']   = array_values( array_unique( array_filter( array_map( 'sanitize_key', $pm ) ) ) );
+		foreach ( array( 'details_vars', 'confirm_vars' ) as $vk ) {
+			$tokens       = array_filter( array_map( 'trim', explode( ',', isset( $input[ $vk ] ) ? $input[ $vk ] : '' ) ) );
+			$tokens       = array_values( array_intersect( $tokens, OrderCanon_Order::tokens() ) );
+			$out[ $vk ]   = $tokens ? implode( ',', $tokens ) : $old[ $vk ];
+		}
 		$out['debug']             = ( isset( $input['debug'] ) && 'yes' === $input['debug'] ) ? 'yes' : 'no';
 		$out['phone_number_id']   = preg_replace( '/\D/', '', isset( $input['phone_number_id'] ) ? $input['phone_number_id'] : '' );
 		$out['api_version']       = preg_match( '/^v\d+\.\d+$/', isset( $input['api_version'] ) ? trim( $input['api_version'] ) : '' ) ? trim( $input['api_version'] ) : 'v21.0';
@@ -165,9 +173,13 @@ class OrderCanon_Settings {
 						<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[enabled]" value="yes" <?php checked( $o['enabled'], 'yes' ); ?>> <?php esc_html_e( 'Send WhatsApp confirmation requests automatically', 'ordercanon' ); ?></label></td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'New orders', 'ordercanon' ); ?></th>
-						<td><label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[hold_new_orders]" value="yes" <?php checked( $o['hold_new_orders'], 'yes' ); ?>> <?php esc_html_e( 'Place new orders On hold while awaiting confirmation', 'ordercanon' ); ?></label>
-						<p class="description"><?php esc_html_e( 'Every new storefront order is messaged once automatically. Use Resend on the Orders screen for retries.', 'ordercanon' ); ?></p></td>
+						<th scope="row"><?php esc_html_e( 'Eligible payment methods', 'ordercanon' ); ?></th>
+						<td>
+							<?php foreach ( WC()->payment_gateways()->payment_gateways() as $gw ) : ?>
+								<label style="display:inline-block;margin-right:14px"><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[payment_methods][]" value="<?php echo esc_attr( $gw->id ); ?>" <?php checked( in_array( $gw->id, (array) $o['payment_methods'], true ) ); ?>> <?php echo esc_html( $gw->get_title() ? $gw->get_title() : $gw->id ); ?></label>
+							<?php endforeach; ?>
+							<p class="description"><?php esc_html_e( 'New orders paid with these methods are placed On hold, marked Order Pending and sent two WhatsApp messages (once). Default: Cash on delivery. Other orders are never touched.', 'ordercanon' ); ?></p>
+						</td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="oc_country"><?php esc_html_e( 'Default country code', 'ordercanon' ); ?></label></th>
@@ -208,11 +220,23 @@ class OrderCanon_Settings {
 
 				<h2><?php esc_html_e( 'Message templates', 'ordercanon' ); ?></h2>
 				<p><?php esc_html_e( 'Two approved UTILITY templates are needed, because WhatsApp only allows business-initiated messages as templates:', 'ordercanon' ); ?></p>
-				<pre class="ordercanon-pre">1) Order details – variables: {{1}} customer name, {{2}} order number, {{3}} items, {{4}} total
-   "Hi {{1}}, we received your order #{{2}}: {{3}}. Total: {{4}}."
+				<pre class="ordercanon-pre">1) Order details (default variables: {{1}} name, {{2}} store, {{3}} order no., {{4}} items, {{5}} totals, {{6}} address)
+   Assalam-o-Alaikum {{1}}!
+   Thank you for placing your order with {{2}}.
+   Order #{{3}}
+   {{4}}
+   {{5}}
+   Delivery Address:
+   {{6}}
+   Please review your order. You will receive a confirmation request shortly.
 
-2) Confirmation – variable: {{1}} order number, two Quick Reply buttons (1st = YES, 2nd = NO)
-   "Do you confirm order #{{1}}?"      [ YES ]   [ NO ]</pre>
+2) Confirmation (variable {{1}} order number) with two Quick Reply buttons
+   Order Confirmation
+   Would you like to confirm order #{{1}}?
+   Please select one of the options below.
+   Buttons (in this order):  [ YES – Confirm Order ]   [ NO – Cancel Order ]
+
+Note: WhatsApp variables cannot contain line breaks, so item lines and totals are joined with " | ".</pre>
 				<table class="form-table" role="presentation">
 					<tr>
 						<th scope="row"><label for="oc_tpl1"><?php esc_html_e( 'Order details template', 'ordercanon' ); ?></label></th>
@@ -225,6 +249,15 @@ class OrderCanon_Settings {
 					<tr>
 						<th scope="row"><label for="oc_lang"><?php esc_html_e( 'Template language code', 'ordercanon' ); ?></label></th>
 						<td><input id="oc_lang" type="text" class="small-text" name="<?php echo esc_attr( $name ); ?>[template_language]" value="<?php echo esc_attr( $o['template_language'] ); ?>" placeholder="en"></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="oc_dv"><?php esc_html_e( 'Order details variables', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_dv" type="text" class="large-text" name="<?php echo esc_attr( $name ); ?>[details_vars]" value="<?php echo esc_attr( $o['details_vars'] ); ?>">
+						<p class="description"><?php echo esc_html( sprintf( /* translators: %s: token list */ __( 'Comma-separated tokens mapped to {{1}}, {{2}}, … in order. Available: %s', 'ordercanon' ), implode( ', ', OrderCanon_Order::tokens() ) ) ); ?></p></td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="oc_cv"><?php esc_html_e( 'Confirmation variables', 'ordercanon' ); ?></label></th>
+						<td><input id="oc_cv" type="text" class="large-text" name="<?php echo esc_attr( $name ); ?>[confirm_vars]" value="<?php echo esc_attr( $o['confirm_vars'] ); ?>"></td>
 					</tr>
 				</table>
 
